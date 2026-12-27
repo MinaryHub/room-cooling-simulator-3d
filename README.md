@@ -17,11 +17,17 @@
 | **Linux (Ubuntu/Debian)** | `RoomCoolingSim3D-*-linux-amd64.deb` | `sudo apt install ./RoomCoolingSim3D-*.deb` 패키지 |
 | **Android (모바일·태블릿)** | `RoomCoolingSim3D-*-android.apk` | 안드로이드 스마트폰·태블릿 터치 최적화 설치 패키지 |
 
-## 스크린샷
+## 스크린샷 & 스토어 에셋 (`screenshots/`)
 
-| v1.1 직관적 UX · 구역별 온도 숫자 · 바람 과녁 · 미니 리모컨 · 10분 점프 | 고층고(4.8m) · 커스텀 360 원형 현수 설치 · 단내림 천장 · 창문/열린문 환경 |
+![3D 공간 냉방 시뮬레이터 대표 배너](./screenshots/store-feature-graphic-1024x500.png)
+
+| 12평 거실+주방 3D 냉방 메인 · 구역 온도 · 바람 과녁 · 진단 | 국내 시판 상용 에어컨 38종 실모델 비교·선택 |
 | :---: | :---: |
-| ![v1.1 직관적 냉방 시뮬레이션 UX](./screenshots/intuitive-ux-v1.1.png) | ![고층고 360 원형 및 환경 시뮬레이션](./screenshots/high-ceiling-custom-360.png) |
+| ![3D 냉방 메인 화면](./screenshots/store-desktop-01-main-3d-cooling-1920x1080.png) | ![상용 에어컨 38종 선택기](./screenshots/store-desktop-02-commercial-ac-38models-1920x1080.png) |
+| **4.6m 고층고 카페 · 천장 360 카세트 & 현수형 · 창문/외기 환경** | **ㄱ자형 오피스 칸막이 그리기 & 세로 열화상 단면 (`✂️`)** |
+| ![고층고 360 원형 및 환경 시뮬레이션](./screenshots/store-desktop-03-high-ceiling-360-1920x1080.png) | ![ㄱ자형 오피스 세로 열화상 단면](./screenshots/store-desktop-04-thermal-slices-1920x1080.png) |
+
+> 스토어 등록용 아이콘(`512×512`, `1024×1024`), 그래픽 이미지(`1024×500`), 데스크톱 가로형(`1920×1080`), 스마트폰 세로형(`1080×1920`) 전체 목록은 [`screenshots/README.md`](./screenshots/README.md)에서 확인할 수 있습니다.
 
 ## 주요 기능
 
