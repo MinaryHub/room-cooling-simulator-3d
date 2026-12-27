@@ -1,5 +1,6 @@
 import {
   CEILING_HEIGHT_PRESETS,
+  AC_BRANDS,
   AC_CATALOG,
   registerCustomAcModel,
   FAN_MODES,
@@ -44,6 +45,14 @@ const state = {
   isPlaying: true,
   speedMultiplier: 5,
   acFilter: 'all',
+  acBrand: 'all',
+  acSearch: '',
+  modalBrand: 'all',
+  modalType: 'all',
+  modalSize: 'all',
+  modalSearch: '',
+  modalReplaceAcId: null,
+  hudCollapsed: false,
 };
 
 const solver = new CoolingCFDSolver();
@@ -56,6 +65,7 @@ const scene3d = new RoomCoolingScene3D(canvasMount, solver, {
     state.selection = sel;
     renderInspector(true);
     renderHierarchyList();
+    updateSelectionQuickBar();
   },
   onItemMoved(sel, patch) {
     const target = findEntity(sel);
@@ -85,7 +95,7 @@ function findEntity(sel) {
   return null;
 }
 
-/* ===================== 초기 드롭다운 및 카탈로그 렌더링 ===================== */
+/* ===================== 초기 UI 및 드롭다운 구성 ===================== */
 
 function initStaticDropdownsAndCatalogs() {
   document.getElementById('select-insulation').innerHTML = INSULATION_LEVELS.map(
@@ -104,14 +114,20 @@ function initStaticDropdownsAndCatalogs() {
     (item) => `<option value="${item.id}">${item.label}</option>`
   ).join('');
 
-  // 빠른 층고 프리셋 칩
-  const ceilChips = document.getElementById('ceiling-preset-chips');
-  ceilChips.innerHTML = CEILING_HEIGHT_PRESETS.map(
+  document.getElementById('sidebar-ac-brand').innerHTML = AC_BRANDS.map(
+    (b) => `<option value="${b.id}">${b.label}</option>`
+  ).join('');
+
+  document.getElementById('modal-brand-chips').innerHTML = AC_BRANDS.map(
+    (b) =>
+      `<button type="button" class="filter-chip ${b.id === 'all' ? 'active' : ''}" data-mbrand="${b.id}">${b.label}</button>`
+  ).join('');
+
+  document.getElementById('ceiling-preset-chips').innerHTML = CEILING_HEIGHT_PRESETS.map(
     (p) =>
       `<button type="button" class="preset-chip" data-ceil-h="${p.height}">${p.label}</button>`
   ).join('');
 
-  // 공간 템플릿
   const tplGrid = document.getElementById('template-grid');
   tplGrid.innerHTML = Object.entries(ROOM_TEMPLATES)
     .map(
@@ -163,6 +179,7 @@ function loadTemplate(key) {
 
   renderInspector(true);
   renderHierarchyList();
+  updateSelectionQuickBar();
   updateAnalyticsUI();
 }
 
@@ -217,13 +234,28 @@ function updateRoomHeaderLabels() {
   document.getElementById('room-summary-badge').textContent = `${r.width.toFixed(1)} × ${r.depth.toFixed(1)} × 층고 ${r.height.toFixed(2)}m · ${areaM2.toFixed(1)}m² (${pyeong.toFixed(1)}평)`;
 }
 
-/* ===================== 카탈로그 렌더링 및 요소 배치 ===================== */
+/* ===================== 상용 에어컨 카탈로그 & 검색 모달 ===================== */
+
+function matchesAcQuery(ac, query) {
+  if (!query) return true;
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  const hay = `${ac.sku || ''} ${ac.modelId} ${ac.brand} ${ac.series || ''} ${ac.name} ${ac.categoryLabel} ${ac.recommendedPyeong}평`.toLowerCase();
+  return hay.includes(q);
+}
 
 function renderAcCatalog() {
   const listEl = document.getElementById('ac-catalog-list');
-  const items = AC_CATALOG.filter(
-    (m) => state.acFilter === 'all' || m.category === state.acFilter
-  );
+  const items = AC_CATALOG.filter((m) => {
+    if (state.acFilter !== 'all' && m.category !== state.acFilter) return false;
+    if (state.acBrand !== 'all' && m.brand !== state.acBrand) return false;
+    return matchesAcQuery(m, state.acSearch);
+  });
+
+  if (items.length === 0) {
+    listEl.innerHTML = `<div class="empty-inspector">검색 조건에 맞는 상용 모델이 없습니다. 필터를 초기화하거나 '+ 직접등록'을 이용해 보세요.</div>`;
+    return;
+  }
 
   listEl.innerHTML = items
     .map(
@@ -231,26 +263,171 @@ function renderAcCatalog() {
       <article class="catalog-item">
         <div class="catalog-top">
           <div>
-            <div class="catalog-brand">${ac.brand} · ${ac.categoryLabel}${ac.isCustom ? ' [사용자 등록]' : ''}</div>
+            <div class="catalog-brand-row">
+              <span class="catalog-brand">${ac.brand}</span>
+              <span class="sku-code">${ac.sku || ac.modelId}</span>
+            </div>
             <h3 class="catalog-name">${ac.name}</h3>
           </div>
           <span class="tag-badge">${ac.recommendedPyeong}평형</span>
         </div>
         <div class="spec-meta">
-          <span>냉방 ${ac.coolingWatts.toLocaleString()}W</span>
+          <span>정격 ${ac.coolingWatts.toLocaleString()}W</span>
           <span>풍량 ${ac.airflowCMM}CMM</span>
-          <span>전력 ${ac.powerKW}kW</span>
+          <span>${ac.powerKW}kW</span>
+          <span>${Math.round(ac.dimensions.w * 1000)}×${Math.round(ac.dimensions.h * 1000)}×${Math.round(ac.dimensions.d * 1000)}mm</span>
         </div>
         <p class="catalog-desc">${ac.description}</p>
         <div class="catalog-action-row">
+          <span class="tag-badge">${ac.categoryLabel} · ${ac.energyGrade || '인버터'}</span>
           <button type="button" class="btn btn-primary btn-sm" data-add-ac="${ac.modelId}">
-            + 공간에 배치
+            + 모델 배치
           </button>
         </div>
       </article>`
     )
     .join('');
 }
+
+function openCommercialAcModal(replaceAcId = null) {
+  state.modalReplaceAcId = replaceAcId;
+  const modal = document.getElementById('commercial-ac-modal');
+  const heading = document.getElementById('modal-ac-heading');
+  const subtitle = document.getElementById('modal-ac-subtitle');
+
+  const metrics = solver.computeMetrics(state.acs, state.obstacles, state.envElements);
+  const recW = metrics.recommendedWatts || 5000;
+
+  if (replaceAcId) {
+    const cur = state.acs.find((a) => a.id === replaceAcId);
+    const curSpec = cur ? getAcSpec(cur.modelId) : null;
+    heading.textContent = `상용 에어컨 모델 교체 (${curSpec ? curSpec.sku : ''})`;
+    subtitle.textContent = `선택한 위치의 에어컨을 다른 상용 실모델로 즉시 교체합니다 · 현재 공간 권장 냉방부하 약 ${recW.toLocaleString()}W`;
+  } else {
+    heading.textContent = `시판 상용 에어컨 실모델 선택기 (총 ${AC_CATALOG.length}종)`;
+    subtitle.textContent = `현재 공간 권장 냉방부하 약 ${recW.toLocaleString()}W · 제조사·품번·평형별 스펙 비교 후 공간에 배치하세요`;
+  }
+
+  renderModalAcGrid();
+  modal.hidden = false;
+  setTimeout(() => document.getElementById('modal-ac-search')?.focus(), 40);
+}
+
+function closeCommercialAcModal() {
+  document.getElementById('commercial-ac-modal').hidden = true;
+  state.modalReplaceAcId = null;
+}
+
+function renderModalAcGrid() {
+  const grid = document.getElementById('modal-ac-grid');
+  const metrics = solver.computeMetrics(state.acs, state.obstacles, state.envElements);
+  const recW = metrics.recommendedWatts || 5000;
+
+  const filtered = AC_CATALOG.filter((ac) => {
+    if (state.modalBrand !== 'all' && ac.brand !== state.modalBrand) return false;
+    if (state.modalType !== 'all' && ac.category !== state.modalType) return false;
+    const py = ac.recommendedPyeong;
+    if (state.modalSize === 'recommend') {
+      if (ac.coolingWatts < recW * 0.72 || ac.coolingWatts > recW * 1.48) return false;
+    } else if (state.modalSize === 'small' && py >= 10) return false;
+    else if (state.modalSize === 'medium' && (py < 10 || py >= 20)) return false;
+    else if (state.modalSize === 'large' && (py < 20 || py >= 30)) return false;
+    else if (state.modalSize === 'xlarge' && py < 30) return false;
+
+    return matchesAcQuery(ac, state.modalSearch);
+  });
+
+  if (filtered.length === 0) {
+    grid.innerHTML = `<div class="empty-inspector" style="grid-column: 1 / -1;">조건에 일치하는 상용 에어컨 모델이 없습니다. 검색어나 필터 범위를 넓혀 보세요.</div>`;
+    return;
+  }
+
+  const isReplace = Boolean(state.modalReplaceAcId);
+
+  grid.innerHTML = filtered
+    .map((ac) => {
+      const isRec = ac.coolingWatts >= recW * 0.8 && ac.coolingWatts <= recW * 1.38;
+      const dimMm = `${Math.round(ac.dimensions.w * 1000)}×${Math.round(ac.dimensions.h * 1000)}×${Math.round(ac.dimensions.d * 1000)}`;
+      return `
+        <article class="modal-ac-card">
+          <div>
+            <div class="catalog-top">
+              <div>
+                <div class="catalog-brand-row">
+                  <span class="catalog-brand">${ac.brand}</span>
+                  <span class="sku-code">${ac.sku || ac.modelId}</span>
+                  <span class="tag-badge">${ac.categoryLabel}</span>
+                </div>
+                <h3 class="catalog-name">${ac.name}</h3>
+              </div>
+              <div style="display: flex; flex-direction: column; align-items: flex-end; gap: 3px;">
+                <span class="tag-badge">${ac.recommendedPyeong}평 (${ac.recommendedAreaM2}m²)</span>
+                ${isRec ? `<span class="tag-badge recommend">현재 방 추천</span>` : ''}
+              </div>
+            </div>
+
+            <div class="modal-spec-strip">
+              <div><span>정격/최대 냉방</span>${ac.coolingWatts.toLocaleString()}W</div>
+              <div><span>최대 풍량</span>${ac.airflowCMM} CMM</div>
+              <div><span>소비전력/등급</span>${ac.powerKW}kW · ${ac.energyGrade || '-'}</div>
+              <div><span>실측 크기(mm)</span>${dimMm}</div>
+            </div>
+            <p class="catalog-desc">${ac.description}</p>
+          </div>
+
+          <div class="catalog-action-row" style="justify-content: flex-end;">
+            <button type="button" class="btn btn-primary btn-sm" data-modal-pick="${ac.modelId}">
+              ${isReplace ? '이 상용 모델로 교체' : '+ 이 모델 공간에 배치'}
+            </button>
+          </div>
+        </article>`;
+    })
+    .join('');
+}
+
+function swapPlacedAcModel(acId, newModelId) {
+  const ac = state.acs.find((a) => a.id === acId);
+  if (!ac) return;
+  const prevSpec = getAcSpec(ac.modelId);
+  const nextSpec = getAcSpec(newModelId);
+  const r = state.room;
+
+  ac.modelId = nextSpec.modelId;
+  ac.coolingWatts = nextSpec.coolingWatts;
+  ac.airflowCMM = nextSpec.airflowCMM;
+  ac.powerKW = nextSpec.powerKW;
+  ac.vanePitch = nextSpec.defaultVanePitch;
+
+  if (nextSpec.jetMode === 'ceiling-4way' || nextSpec.jetMode === 'ceiling-2way' || nextSpec.jetMode === 'ceiling-360') {
+    ac.swingYaw = false;
+  }
+
+  // 설치 방식이 바뀐 경우(예: 스탠드 -> 천장형 또는 벽걸이) 높이를 자연스럽게 자동 보정
+  if (prevSpec.mountType !== nextSpec.mountType) {
+    if (nextSpec.mountType === 'ceiling') {
+      ac.y = Number((r.height - nextSpec.dimensions.h).toFixed(2));
+    } else if (nextSpec.mountType === 'ceiling-suspended') {
+      ac.y = Number(Math.max(1.5, r.height - nextSpec.dimensions.h - 0.65).toFixed(2));
+    } else if (nextSpec.mountType === 'floor') {
+      ac.y = 0;
+    } else if (nextSpec.mountType === 'window') {
+      ac.y = clamp(0.95, 0.2, r.height - nextSpec.dimensions.h - 0.05);
+    } else {
+      ac.y = clamp(2.05, 0.3, r.height - nextSpec.dimensions.h - 0.08);
+    }
+  } else if (nextSpec.mountType === 'ceiling') {
+    ac.y = Number(clamp(ac.y, 0.5, r.height - nextSpec.dimensions.h).toFixed(2));
+  }
+
+  scene3d.syncScene(state);
+  scene3d.setSelection(state.selection);
+  renderInspector(true);
+  renderHierarchyList();
+  updateSelectionQuickBar();
+  updateAnalyticsUI();
+}
+
+/* ===================== 환경 요소 · 칸막이 · 장애물 카탈로그 ===================== */
 
 function renderEnvElementCatalog() {
   const listEl = document.getElementById('env-element-catalog-list');
@@ -269,7 +446,7 @@ function renderEnvElementCatalog() {
           }
         </div>
         <p class="catalog-desc">${env.description}</p>
-        <div class="catalog-action-row">
+        <div class="catalog-action-row" style="justify-content: flex-end;">
           <button type="button" class="btn btn-sm" data-add-env="${env.envKind}">
             + 환경 요소 배치
           </button>
@@ -296,7 +473,7 @@ function renderPartitionCatalog() {
           <span>두께 ${(p.t * 100).toFixed(0)}cm</span>
         </div>
         <p class="catalog-desc">${p.description}</p>
-        <div class="catalog-action-row">
+        <div class="catalog-action-row" style="justify-content: flex-end;">
           <button type="button" class="btn btn-sm" data-add-partition="${p.presetId}">
             + 칸막이 추가
           </button>
@@ -322,7 +499,7 @@ function renderObstacleCatalog() {
           }
         </div>
         <p class="catalog-desc">${o.description}</p>
-        <div class="catalog-action-row">
+        <div class="catalog-action-row" style="justify-content: flex-end;">
           <button type="button" class="btn btn-sm" data-add-obstacle="${o.kind}">
             + 장애물 추가
           </button>
@@ -395,6 +572,8 @@ function addAirConditioner(modelId) {
   scene3d.setSelection(state.selection);
   renderInspector(true);
   renderHierarchyList();
+  updateSelectionQuickBar();
+  closeMobileSheets();
 }
 
 function addEnvElement(envKind) {
@@ -410,7 +589,6 @@ function addEnvElement(envKind) {
   let rotation = 0;
 
   if (spec.mount === 'wall') {
-    // 기본 전면(남향) 또는 우측 벽면에 깔끔하게 밀착 배치
     x = clamp(r.width * 0.45 + stagger, 0.8, r.width - 0.8);
     z = Number((r.depth - 0.08).toFixed(2));
     rotation = 180;
@@ -448,7 +626,9 @@ function addEnvElement(envKind) {
   scene3d.setSelection(state.selection);
   renderInspector(true);
   renderHierarchyList();
+  updateSelectionQuickBar();
   updateAnalyticsUI();
+  closeMobileSheets();
 }
 
 function addPartition(presetId) {
@@ -491,6 +671,8 @@ function addPartition(presetId) {
   scene3d.setSelection(state.selection);
   renderInspector(true);
   renderHierarchyList();
+  updateSelectionQuickBar();
+  closeMobileSheets();
 }
 
 function addObstacle(kind) {
@@ -528,9 +710,34 @@ function addObstacle(kind) {
   scene3d.setSelection(state.selection);
   renderInspector(true);
   renderHierarchyList();
+  updateSelectionQuickBar();
+  closeMobileSheets();
 }
 
-/* ===================== 배치 목록 (Hierarchy) ===================== */
+/* ===================== 플로팅 빠른 액션 바 & 배치 목록 ===================== */
+
+function updateSelectionQuickBar() {
+  const bar = document.getElementById('selection-quick-bar');
+  const titleEl = document.getElementById('quick-sel-title');
+  const swapBtn = document.getElementById('quick-btn-swap-model');
+  const sel = state.selection;
+  const entity = findEntity(sel);
+
+  if (!sel || !entity) {
+    bar.style.display = 'none';
+    return;
+  }
+
+  bar.style.display = 'flex';
+  if (sel.type === 'ac') {
+    const spec = getAcSpec(entity.modelId);
+    titleEl.textContent = `${spec.shortName} (${spec.sku || spec.modelId})`;
+    swapBtn.style.display = 'inline-flex';
+  } else {
+    titleEl.textContent = entity.name || '선택 객체';
+    swapBtn.style.display = 'none';
+  }
+}
 
 function renderHierarchyList() {
   const container = document.getElementById('scene-hierarchy-list');
@@ -542,7 +749,7 @@ function renderHierarchyList() {
     rows.push(`
       <div class="hierarchy-row ${isSel ? 'selected' : ''}" data-sel-type="ac" data-sel-id="${ac.id}">
         <div class="hierarchy-info">
-          <span class="hierarchy-title">[에어컨] ${spec.shortName}</span>
+          <span class="hierarchy-title">[${spec.brand}] ${spec.shortName} · ${spec.sku || spec.modelId}</span>
           <span class="hierarchy-sub">(${ac.x.toFixed(1)}, ${ac.z.toFixed(1)}) · 높이 ${Number(ac.y).toFixed(2)}m · ${ac.enabled ? `${ac.targetTemp}°C` : '꺼짐'}</span>
         </div>
         <span class="tag-badge">${ac.enabled ? '가동중' : 'OFF'}</span>
@@ -595,13 +802,32 @@ function renderHierarchyList() {
   }
 
   if (rows.length === 0) {
-    container.innerHTML = `<div class="empty-inspector">배치된 요소가 없습니다. 좌측 탭에서 에어컨·환경 요소·칸막이를 추가해 보세요.</div>`;
+    container.innerHTML = `<div class="empty-inspector">배치된 요소가 없습니다. 상단 '+ 상용 에어컨 선택' 또는 좌측 탭에서 추가해 보세요.</div>`;
   } else {
     container.innerHTML = rows.join('');
   }
 }
 
 /* ===================== 우측 선택 객체 정밀 인스펙터 ===================== */
+
+function buildGroupedCommercialModelOptions(selectedModelId) {
+  const currentSpec = getAcSpec(selectedModelId);
+  const groups = new Map();
+  for (const ac of AC_CATALOG) {
+    if (!groups.has(ac.brand)) groups.set(ac.brand, []);
+    groups.get(ac.brand).push(ac);
+  }
+  let html = '';
+  for (const [brand, list] of groups.entries()) {
+    html += `<optgroup label="${brand}">`;
+    for (const m of list) {
+      const sel = m.modelId === currentSpec.modelId ? 'selected' : '';
+      html += `<option value="${m.modelId}" ${sel}>[${m.sku || m.modelId}] ${m.name} (${m.coolingWatts.toLocaleString()}W)</option>`;
+    }
+    html += `</optgroup>`;
+  }
+  return html;
+}
 
 function syncInspectorCoordsInPlace(entity) {
   const ix = document.getElementById('insp-x');
@@ -625,7 +851,7 @@ function renderInspector(forceRebuild = false) {
     renderedInspectorKey = '';
     box.innerHTML = `
       <div class="empty-inspector">
-        3D 화면에서 에어컨, 환경 요소(창문·단내림천장·문), 칸막이, 장애물을 클릭하면 위치·설치 높이·치수·풍향을 정밀 조절할 수 있습니다.
+        3D 화면에서 에어컨, 환경 요소, 칸막이, 장애물을 클릭하면 상용 모델 즉시 교체 및 위치·높이·풍향을 조절할 수 있습니다.
       </div>`;
     return;
   }
@@ -648,7 +874,10 @@ function renderInspector(forceRebuild = false) {
     box.innerHTML = `
       <div class="inspector-head">
         <div>
-          <span class="catalog-brand">${spec.brand} · ${spec.categoryLabel}</span>
+          <div class="catalog-brand-row">
+            <span class="catalog-brand">${spec.brand} · ${spec.categoryLabel}</span>
+            <span class="sku-code">${spec.sku || spec.modelId}</span>
+          </div>
           <h3 class="inspector-title">${spec.name}</h3>
         </div>
         <div class="inspector-tools">
@@ -658,12 +887,22 @@ function renderInspector(forceRebuild = false) {
         </div>
       </div>
 
+      <div class="model-swap-bar">
+        <div class="field-label-line" style="margin-bottom: 4px;">
+          <span style="font-weight: 600; color: #e0f2fe;">상용 에어컨 모델 직접 변경</span>
+          <button type="button" class="btn-ghost" data-act="open-swap-modal" style="height: 20px; padding: 0 5px; color: var(--accent-cool);">상세 비교창 ↗</button>
+        </div>
+        <select id="insp-ac-model-select" class="select-input">
+          ${buildGroupedCommercialModelOptions(entity.modelId)}
+        </select>
+      </div>
+
       <label class="toggle-line">
         <span style="font-weight: 600;">전원 가동 상태</span>
         <input id="insp-ac-enabled" type="checkbox" ${entity.enabled ? 'checked' : ''} />
       </label>
 
-      <div class="grid-2col" style="margin: 8px 0;">
+      <div class="grid-2col" style="margin: 6px 0;">
         <div class="field-row">
           <label class="field-label-line" for="insp-ac-target"><span>희망 온도 (°C)</span></label>
           <input id="insp-ac-target" type="number" class="num-input" min="16" max="30" step="0.5" value="${entity.targetTemp}" />
@@ -683,19 +922,19 @@ function renderInspector(forceRebuild = false) {
 
       <div class="field-row">
         <div class="field-label-line">
-          <span>상하 토출 풍향 각도 (-하향 / +상향)</span>
+          <span>상하 토출 각도 (-하향 / +상향)</span>
           <span id="insp-pitch-label" class="field-unit-val">${entity.vanePitch}°</span>
         </div>
         <input id="insp-ac-pitch" type="range" min="-72" max="40" step="2" value="${entity.vanePitch}" />
       </div>
 
-      <div class="grid-2col" style="margin-bottom: 8px;">
+      <div class="grid-2col" style="margin-bottom: 6px;">
         <label class="toggle-line">
-          <span>좌우 스윙 회전</span>
+          <span>좌우 스윙</span>
           <input id="insp-ac-swing-yaw" type="checkbox" ${entity.swingYaw ? 'checked' : ''} />
         </label>
         <label class="toggle-line">
-          <span>상하 스윙 회전</span>
+          <span>상하 스윙</span>
           <input id="insp-ac-swing-pitch" type="checkbox" ${entity.swingPitch ? 'checked' : ''} />
         </label>
       </div>
@@ -717,16 +956,16 @@ function renderInspector(forceRebuild = false) {
       ${
         isCeilingFamily
           ? `<div class="field-row">
-              <span class="field-label-line"><span>천장 설치 높이 빠른 정렬 (현수봉 자동 표시)</span></span>
-              <div class="grid-2col" style="gap: 6px;">
-                <button type="button" class="btn btn-sm" data-act="ac-flush-ceiling">천장면(${r.height}m) 밀착</button>
-                <button type="button" class="btn btn-sm" data-act="ac-drop-ceiling">0.7m 현수 하강 설치</button>
+              <span class="field-label-line"><span>천장 설치 높이 빠른 정렬</span></span>
+              <div class="grid-2col" style="gap: 5px;">
+                <button type="button" class="btn btn-sm" data-act="ac-flush-ceiling">천장(${r.height}m) 밀착</button>
+                <button type="button" class="btn btn-sm" data-act="ac-drop-ceiling">0.7m 현수 하강</button>
               </div>
             </div>`
           : ''
       }
 
-      <div class="grid-3col" style="margin-top: 8px;">
+      <div class="grid-3col" style="margin-top: 6px;">
         <div class="field-row">
           <label class="field-label-line" for="insp-x"><span>가로 X(m)</span></label>
           <input id="insp-x" type="number" class="num-input" min="0.1" max="${r.width}" step="0.05" value="${entity.x}" />
@@ -736,28 +975,26 @@ function renderInspector(forceRebuild = false) {
           <input id="insp-z" type="number" class="num-input" min="0.1" max="${r.depth}" step="0.05" value="${entity.z}" />
         </div>
         <div class="field-row">
-          <label class="field-label-line" for="insp-y"><span>설치높이 Y(m)</span></label>
+          <label class="field-label-line" for="insp-y"><span>설치높이 Y</span></label>
           <input id="insp-y" type="number" class="num-input" min="0" max="${maxAcY}" step="0.05" value="${entity.y}" />
         </div>
       </div>
 
-      <div class="field-row" style="margin-top: 8px;">
-        <div class="field-label-line">
-          <span>수평 설치 방향 (회전 각도)</span>
-        </div>
+      <div class="field-row" style="margin-top: 6px;">
+        <div class="field-label-line"><span>수평 방향 (회전 각도)</span></div>
         <div class="dim-input-pair">
           <input id="insp-rotation-range" type="range" min="-180" max="180" step="5" value="${entity.rotation}" />
           <input id="insp-rotation" type="number" class="num-input" min="-360" max="360" step="5" value="${entity.rotation}" />
         </div>
       </div>
 
-      <div class="grid-2col" style="margin-top: 8px;">
+      <div class="grid-2col" style="margin-top: 6px;">
         <div class="field-row">
-          <label class="field-label-line" for="insp-ac-watts"><span>정격 냉방능력(W)</span></label>
+          <label class="field-label-line" for="insp-ac-watts"><span>냉방능력(W)</span></label>
           <input id="insp-ac-watts" type="number" class="num-input" min="600" max="50000" step="100" value="${ratedW}" />
         </div>
         <div class="field-row">
-          <label class="field-label-line" for="insp-ac-cmm"><span>최대 풍량(CMM)</span></label>
+          <label class="field-label-line" for="insp-ac-cmm"><span>풍량(CMM)</span></label>
           <input id="insp-ac-cmm" type="number" class="num-input" min="3" max="100" step="0.5" value="${cmm}" />
         </div>
       </div>
@@ -784,8 +1021,8 @@ function renderInspector(forceRebuild = false) {
 
       ${
         isSoffit
-          ? `<div class="capacity-banner over" style="margin-bottom: 9px; padding: 7px 10px;">
-              전체 층고 <strong>${r.height.toFixed(2)}m</strong> − 단차 두께 <strong>${entity.h.toFixed(2)}m</strong> = 이 구역 유효 천장고 <strong id="insp-clear-ceil">${clearCeilingH}m</strong>
+          ? `<div class="capacity-banner over" style="margin-bottom: 8px; padding: 7px 10px;">
+              전체 층고 <strong>${r.height.toFixed(2)}m</strong> − 단차 두께 <strong>${entity.h.toFixed(2)}m</strong> = 유효 천장고 <strong id="insp-clear-ceil">${clearCeilingH}m</strong>
             </div>`
           : ''
       }
@@ -819,7 +1056,7 @@ function renderInspector(forceRebuild = false) {
         </div>
       </div>
 
-      <div class="grid-3col" style="margin-top: 8px;">
+      <div class="grid-3col" style="margin-top: 6px;">
         <div class="field-row">
           <label class="field-label-line" for="insp-x"><span>위치 X(m)</span></label>
           <input id="insp-x" type="number" class="num-input" min="0.08" max="${r.width}" step="0.05" value="${entity.x}" />
@@ -834,7 +1071,7 @@ function renderInspector(forceRebuild = false) {
         </div>
       </div>
 
-      <div class="grid-2col" style="margin-top: 8px;">
+      <div class="grid-2col" style="margin-top: 6px;">
         <div class="field-row">
           <label class="field-label-line" for="insp-rotation"><span>회전 각도 (°)</span></label>
           <input id="insp-rotation" type="number" class="num-input" min="-360" max="360" step="15" value="${entity.rotation}" />
@@ -859,7 +1096,7 @@ function renderInspector(forceRebuild = false) {
         </div>
       </div>
 
-      <div class="grid-2col" style="margin-bottom: 8px;">
+      <div class="grid-2col" style="margin-bottom: 6px;">
         <div class="field-row">
           <label class="field-label-line" for="insp-part-mat"><span>재질 유형</span></label>
           <select id="insp-part-mat" class="select-input">
@@ -889,7 +1126,7 @@ function renderInspector(forceRebuild = false) {
         </div>
       </div>
 
-      <div style="margin: 6px 0 8px; display: flex; justify-content: flex-end;">
+      <div style="margin: 5px 0 6px; display: flex; justify-content: flex-end;">
         <button type="button" class="btn btn-sm" data-act="fit-ceiling">천장 층고(${r.height}m)에 밀착 맞춤</button>
       </div>
 
@@ -908,7 +1145,7 @@ function renderInspector(forceRebuild = false) {
         </div>
       </div>
 
-      <div class="field-row" style="margin-top: 8px;">
+      <div class="field-row" style="margin-top: 6px;">
         <div class="field-label-line"><span>배치 회전 각도 (°)</span></div>
         <div class="dim-input-pair">
           <input id="insp-rotation-range" type="range" min="-180" max="180" step="5" value="${entity.rotation}" />
@@ -945,7 +1182,7 @@ function renderInspector(forceRebuild = false) {
         </div>
       </div>
 
-      <div class="grid-3col" style="margin-top: 8px;">
+      <div class="grid-3col" style="margin-top: 6px;">
         <div class="field-row">
           <label class="field-label-line" for="insp-x"><span>위치 X(m)</span></label>
           <input id="insp-x" type="number" class="num-input" min="0.1" max="${r.width}" step="0.05" value="${entity.x}" />
@@ -960,7 +1197,7 @@ function renderInspector(forceRebuild = false) {
         </div>
       </div>
 
-      <div class="grid-2col" style="margin-top: 8px;">
+      <div class="grid-2col" style="margin-top: 6px;">
         <div class="field-row">
           <label class="field-label-line" for="insp-rotation"><span>회전 각도 (°)</span></label>
           <input id="insp-rotation" type="number" class="num-input" min="-360" max="360" step="15" value="${entity.rotation}" />
@@ -997,16 +1234,16 @@ function updateAnalyticsUI() {
   banner.className = 'capacity-banner';
   if (m.capacityStatus === 'none') {
     banner.classList.add('under');
-    banner.textContent = `가동 중인 에어컨 없음 · 현재 층고·환경 기준 권장 냉방능력 약 ${m.recommendedWatts.toLocaleString()}W`;
+    banner.textContent = `가동 에어컨 없음 · 현재 공간 권장 냉방능력 약 ${m.recommendedWatts.toLocaleString()}W`;
   } else if (m.capacityStatus === 'under') {
     banner.classList.add('under');
-    banner.textContent = `냉방 용량 부족 주의 · 권장 ${m.recommendedWatts.toLocaleString()}W 대비 현재 ${m.installedWatts.toLocaleString()}W (보조 에어컨 추가 권장)`;
+    banner.textContent = `용량 부족 주의 · 권장 ${m.recommendedWatts.toLocaleString()}W 대비 현재 ${m.installedWatts.toLocaleString()}W`;
   } else if (m.capacityStatus === 'over') {
     banner.classList.add('over');
-    banner.textContent = `냉방 용량 여유 · 권장 ${m.recommendedWatts.toLocaleString()}W 대비 설비 ${m.installedWatts.toLocaleString()}W 급속 냉방 가능`;
+    banner.textContent = `냉방 용량 여유 · 권장 ${m.recommendedWatts.toLocaleString()}W 대비 설비 ${m.installedWatts.toLocaleString()}W`;
   } else {
     banner.classList.add('adequate');
-    banner.textContent = `설비 용량 적정 · 권장 ${m.recommendedWatts.toLocaleString()}W 대비 현재 ${m.installedWatts.toLocaleString()}W 균형 설계`;
+    banner.textContent = `설비 용량 적정 · 권장 ${m.recommendedWatts.toLocaleString()}W 대비 현재 ${m.installedWatts.toLocaleString()}W`;
   }
 
   const occSec = document.getElementById('occupant-readings-section');
@@ -1097,21 +1334,149 @@ function drawCoolingCurveChart(targetTemp) {
   ctx.fillText(formatClock(tMax), W - 36, H - 2);
 }
 
+/* ===================== 모바일·안드로이드 바텀 시트 제어 ===================== */
+
+function switchLeftTab(targetTab) {
+  document.querySelectorAll('.tab-btn').forEach((b) =>
+    b.classList.toggle('active', b.dataset.tab === targetTab)
+  );
+  document.querySelectorAll('.tab-pane').forEach((pane) => {
+    pane.classList.toggle('active', pane.id === `tab-pane-${targetTab}`);
+  });
+  const titleMap = {
+    room: '공간 · 천장 높이 설계',
+    env: '기후 · 습도 · 3D 환경 요소',
+    ac: '시판 상용 에어컨 선택',
+    objects: '칸막이 · 가구 · 발열체',
+    list: '현재 배치 목록',
+  };
+  document.getElementById('mobile-left-sheet-title').textContent =
+    titleMap[targetTab] || '공간 설계';
+}
+
+function closeMobileSheets() {
+  document.getElementById('sidebar-left').classList.remove('mobile-open');
+  document.getElementById('sidebar-right').classList.remove('mobile-open');
+  document.querySelectorAll('.mobile-nav-btn').forEach((b) => b.classList.remove('active'));
+}
+
 /* ===================== 이벤트 바인딩 ===================== */
 
 function bindEvents() {
-  // 좌측 5개 탭 전환
   document.querySelectorAll('.tab-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const targetTab = btn.dataset.tab;
-      document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b === btn));
-      document.querySelectorAll('.tab-pane').forEach((pane) => {
-        pane.classList.toggle('active', pane.id === `tab-pane-${targetTab}`);
-      });
-    });
+    btn.addEventListener('click', () => switchLeftTab(btn.dataset.tab));
   });
 
-  // 시뮬레이션 컨트롤
+  // 데스크톱 좌/우 사이드바 접기·펼치기 (와이드 3D 뷰)
+  const wsGrid = document.getElementById('workspace-grid');
+  const btnLeft = document.getElementById('btn-toggle-left');
+  const btnRight = document.getElementById('btn-toggle-right');
+
+  btnLeft.addEventListener('click', () => {
+    const hidden = wsGrid.classList.toggle('hide-left');
+    btnLeft.textContent = hidden ? '▶' : '◀';
+    setTimeout(() => scene3d.resize(), 40);
+  });
+
+  btnRight.addEventListener('click', () => {
+    const hidden = wsGrid.classList.toggle('hide-right');
+    btnRight.textContent = hidden ? '◀' : '▶';
+    setTimeout(() => scene3d.resize(), 40);
+  });
+
+  // 모바일·안드로이드 하단 네비게이션
+  document.getElementById('mobile-bottom-nav').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-mnav]');
+    if (!btn) return;
+    const key = btn.dataset.mnav;
+
+    if (key === 'ac-modal') {
+      closeMobileSheets();
+      openCommercialAcModal(null);
+      return;
+    }
+
+    const wasActive = btn.classList.contains('active');
+    closeMobileSheets();
+    if (wasActive) return;
+
+    btn.classList.add('active');
+    if (key === 'right') {
+      document.getElementById('sidebar-right').classList.add('mobile-open');
+    } else {
+      switchLeftTab(key);
+      document.getElementById('sidebar-left').classList.add('mobile-open');
+    }
+  });
+
+  document.getElementById('btn-close-mobile-left').addEventListener('click', closeMobileSheets);
+  document.getElementById('btn-close-mobile-right').addEventListener('click', closeMobileSheets);
+
+  // 상용 에어컨 선택 모달 이벤트
+  document.getElementById('btn-open-ac-modal').addEventListener('click', () =>
+    openCommercialAcModal(null)
+  );
+  document.getElementById('btn-sidebar-open-modal').addEventListener('click', () =>
+    openCommercialAcModal(null)
+  );
+  document.getElementById('btn-close-ac-modal').addEventListener('click', closeCommercialAcModal);
+  document.getElementById('commercial-ac-modal').addEventListener('click', (e) => {
+    if (e.target.id === 'commercial-ac-modal') closeCommercialAcModal();
+  });
+
+  document.getElementById('modal-ac-search').addEventListener('input', (e) => {
+    state.modalSearch = e.target.value;
+    renderModalAcGrid();
+  });
+  document.getElementById('modal-ac-type').addEventListener('change', (e) => {
+    state.modalType = e.target.value;
+    renderModalAcGrid();
+  });
+  document.getElementById('modal-ac-size').addEventListener('change', (e) => {
+    state.modalSize = e.target.value;
+    renderModalAcGrid();
+  });
+  document.getElementById('modal-brand-chips').addEventListener('click', (e) => {
+    const chip = e.target.closest('[data-mbrand]');
+    if (!chip) return;
+    state.modalBrand = chip.dataset.mbrand;
+    document.querySelectorAll('#modal-brand-chips .filter-chip').forEach((c) =>
+      c.classList.toggle('active', c === chip)
+    );
+    renderModalAcGrid();
+  });
+
+  document.getElementById('modal-ac-grid').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-modal-pick]');
+    if (!btn) return;
+    const pickedId = btn.dataset.modalPick;
+    if (state.modalReplaceAcId) {
+      swapPlacedAcModel(state.modalReplaceAcId, pickedId);
+    } else {
+      addAirConditioner(pickedId);
+    }
+    closeCommercialAcModal();
+  });
+
+  // 플로팅 빠른 선택 액션 바
+  document.getElementById('quick-btn-swap-model').addEventListener('click', () => {
+    if (state.selection?.type === 'ac') {
+      openCommercialAcModal(state.selection.id);
+    }
+  });
+  document.getElementById('quick-btn-rot').addEventListener('click', () => {
+    const entity = findEntity(state.selection);
+    if (!entity) return;
+    entity.rotation = (((Number(entity.rotation) || 0) + 45 + 180) % 360) - 180;
+    solver.markGeometryDirty();
+    scene3d.syncScene(state);
+    syncInspectorCoordsInPlace(entity);
+    renderHierarchyList();
+  });
+  document.getElementById('quick-btn-dup').addEventListener('click', duplicateSelected);
+  document.getElementById('quick-btn-del').addEventListener('click', deleteSelected);
+
+  // 시뮬레이션 재생 컨트롤
   const playBtn = document.getElementById('btn-play-pause');
   playBtn.addEventListener('click', () => {
     state.isPlaying = !state.isPlaying;
@@ -1137,7 +1502,7 @@ function bindEvents() {
   document.getElementById('btn-cam-front').addEventListener('click', () => scene3d.setCameraPreset('front'));
   document.getElementById('btn-cam-side').addEventListener('click', () => scene3d.setCameraPreset('side'));
 
-  // 방 치수 & 천장 높이 변경 적용
+  // 방 치수 & 천장 높이 변경
   const applyRoomGeometryChange = (prevHeight = state.room.height) => {
     const r = state.room;
     for (const ac of state.acs) {
@@ -1213,7 +1578,6 @@ function bindEvents() {
   bindPair('range-room-depth', 'input-room-depth', 'depth', 2.5, 20.0);
   bindPair('range-room-height', 'input-room-height', 'height', 1.8, 8.0);
 
-  // 빠른 층고 프리셋 칩 클릭
   document.getElementById('ceiling-preset-chips').addEventListener('click', (e) => {
     const chip = e.target.closest('[data-ceil-h]');
     if (!chip) return;
@@ -1225,7 +1589,6 @@ function bindEvents() {
     applyRoomGeometryChange(prevH);
   });
 
-  // 공간·천장 탭에서 바로 단내림 천장 / 들보 추가
   document.getElementById('btn-quick-ceiling-drop').addEventListener('click', () =>
     addEnvElement('ceiling-drop')
   );
@@ -1252,7 +1615,7 @@ function bindEvents() {
     applyRoomGeometryChange();
   });
 
-  // 환경 탭: 온도 / 습도 / 지붕 / 단열 / 환기 / 창문
+  // 환경 탭
   document.getElementById('input-initial-temp').addEventListener('change', (e) => {
     state.room.initialTemp = clamp(Number(e.target.value) || 31, 18, 42);
     e.target.value = state.room.initialTemp;
@@ -1314,7 +1677,7 @@ function bindEvents() {
     if (btn) addEnvElement(btn.dataset.addEnv);
   });
 
-  // 커스텀 에어컨 직접 만들기 빌더
+  // 커스텀 에어컨 등록 빌더
   const customBox = document.getElementById('custom-ac-builder');
   document.getElementById('btn-toggle-custom-ac').addEventListener('click', () => {
     customBox.style.display = customBox.style.display === 'none' ? 'block' : 'none';
@@ -1323,7 +1686,6 @@ function bindEvents() {
     customBox.style.display = 'none';
   });
 
-  // 설치 형태나 평형 변경 시 현실적인 외형 치수 및 냉방능력 추천값 자동 갱신
   document.getElementById('cust-ac-form').addEventListener('change', (e) => {
     const f = e.target.value;
     const dimDefaults = {
@@ -1359,6 +1721,7 @@ function bindEvents() {
 
     const created = registerCustomAcModel({
       brand: document.getElementById('cust-ac-brand').value,
+      sku: document.getElementById('cust-ac-sku').value,
       name: document.getElementById('cust-ac-name').value,
       formType: document.getElementById('cust-ac-form').value,
       recommendedPyeong: Number(document.getElementById('cust-ac-pyeong').value) || 12,
@@ -1371,6 +1734,10 @@ function bindEvents() {
     });
 
     state.acFilter = 'all';
+    state.acBrand = 'all';
+    state.acSearch = '';
+    document.getElementById('sidebar-ac-search').value = '';
+    document.getElementById('sidebar-ac-brand').value = 'all';
     document.querySelectorAll('#ac-filter-bar .filter-chip').forEach((c) =>
       c.classList.toggle('active', c.dataset.filter === 'all')
     );
@@ -1379,7 +1746,17 @@ function bindEvents() {
     customBox.style.display = 'none';
   });
 
-  // 에어컨 필터 & 배치
+  // 사이드바 상용 에어컨 검색 및 필터
+  document.getElementById('sidebar-ac-search').addEventListener('input', (e) => {
+    state.acSearch = e.target.value;
+    renderAcCatalog();
+  });
+
+  document.getElementById('sidebar-ac-brand').addEventListener('change', (e) => {
+    state.acBrand = e.target.value;
+    renderAcCatalog();
+  });
+
   document.getElementById('ac-filter-bar').addEventListener('click', (e) => {
     const chip = e.target.closest('[data-filter]');
     if (!chip) return;
@@ -1405,7 +1782,7 @@ function bindEvents() {
     if (btn) addObstacle(btn.dataset.addObstacle);
   });
 
-  // 배치 목록 클릭 선택 & 전체 비우기
+  // 배치 목록 클릭 & 비우기
   document.getElementById('scene-hierarchy-list').addEventListener('click', (e) => {
     const row = e.target.closest('[data-sel-type]');
     if (!row) return;
@@ -1413,6 +1790,7 @@ function bindEvents() {
     scene3d.setSelection(state.selection);
     renderInspector(true);
     renderHierarchyList();
+    updateSelectionQuickBar();
   });
 
   document.getElementById('btn-clear-objects').addEventListener('click', () => {
@@ -1426,10 +1804,23 @@ function bindEvents() {
     scene3d.setSelection(null);
     renderInspector(true);
     renderHierarchyList();
+    updateSelectionQuickBar();
     updateAnalyticsUI();
   });
 
-  // 3D 시각화 레이어 토글
+  // 시각화 HUD 접기/펼치기 및 레이어 토글
+  const hudBtn = document.getElementById('btn-collapse-hud');
+  hudBtn.addEventListener('click', () => {
+    state.hudCollapsed = !state.hudCollapsed;
+    hudBtn.textContent = state.hudCollapsed ? '시각화 ▸' : '시각화 ▾';
+    document.querySelectorAll('.hud-collapsible').forEach((el) => {
+      el.style.display = state.hudCollapsed ? 'none' : '';
+    });
+    document.getElementById('slice-sliders-box').style.display = state.hudCollapsed
+      ? 'none'
+      : 'flex';
+  });
+
   const bindVisBtn = (btnId, optKey, extraFn) => {
     const btn = document.getElementById(btnId);
     btn.addEventListener('click', () => {
@@ -1498,6 +1889,8 @@ function bindEvents() {
         duplicateSelected();
       } else if (act === 'delete') {
         deleteSelected();
+      } else if (act === 'open-swap-modal' && state.selection.type === 'ac') {
+        openCommercialAcModal(entity.id);
       } else if (act === 'fit-ceiling' && state.selection.type === 'partition') {
         entity.h = Number(Math.max(0.3, state.room.height - (Number(entity.y) || 0)).toFixed(2));
         solver.markGeometryDirty();
@@ -1534,10 +1927,17 @@ function bindEvents() {
     }
   });
 
+  inspBox.addEventListener('change', (e) => {
+    if (e.target.id === 'insp-ac-model-select' && state.selection?.type === 'ac') {
+      swapPlacedAcModel(state.selection.id, e.target.value);
+    }
+  });
+
   inspBox.addEventListener('input', (e) => {
     const entity = findEntity(state.selection);
     if (!entity) return;
     const t = e.target;
+    if (t.id === 'insp-ac-model-select') return;
     const r = state.room;
 
     if (t.id === 'insp-x') entity.x = clamp(Number(t.value) || 0.2, 0.08, r.width - 0.08);
@@ -1586,13 +1986,14 @@ function bindEvents() {
     solver.markGeometryDirty();
     scene3d.syncScene(state);
     renderHierarchyList();
+    updateSelectionQuickBar();
     updateAnalyticsUI();
   });
 
-  // 설계 JSON 저장 / 불러오기 (커스텀 에어컨 모델 포함)
-  document.getElementById('btn-export-json').addEventListener('click', () => {
+  // 설계 JSON 저장 / 불러오기 (데스크톱 & 안드로이드 Web Share 호환)
+  document.getElementById('btn-export-json').addEventListener('click', async () => {
     const payload = {
-      version: 2,
+      version: 3,
       exportedAt: new Date().toISOString(),
       customAcModels: AC_CATALOG.filter((m) => m.isCustom),
       room: state.room,
@@ -1601,11 +2002,27 @@ function bindEvents() {
       partitions: state.partitions,
       obstacles: state.obstacles,
     };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const jsonStr = JSON.stringify(payload, null, 2);
+    const filename = `room-cooling-layout-${state.room.width}x${state.room.depth}x${state.room.height}m.json`;
+
+    // 안드로이드 WebView 등 모바일 공유 시트 지원 시 활용 가능하도록 처리
+    if (/Android/i.test(navigator.userAgent) && navigator.canShare) {
+      try {
+        const file = new File([jsonStr], filename, { type: 'application/json' });
+        if (navigator.canShare({ files: [file] })) {
+          await navigator.share({ title: filename, files: [file] });
+          return;
+        }
+      } catch {
+        // 공유 취소 시 일반 다운로드로 폴백
+      }
+    }
+
+    const blob = new Blob([jsonStr], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `room-cooling-layout-${state.room.width}x${state.room.depth}x${state.room.height}m.json`;
+    a.download = filename;
     a.click();
     URL.revokeObjectURL(url);
   });
@@ -1645,6 +2062,7 @@ function bindEvents() {
         scene3d.setSelection(null);
         renderInspector(true);
         renderHierarchyList();
+        updateSelectionQuickBar();
         updateAnalyticsUI();
       }
     } catch (err) {
@@ -1653,8 +2071,12 @@ function bindEvents() {
     fileInput.value = '';
   });
 
-  // 단축키
   window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !document.getElementById('commercial-ac-modal').hidden) {
+      closeCommercialAcModal();
+      return;
+    }
+
     const tag = document.activeElement?.tagName;
     if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
 
@@ -1677,6 +2099,7 @@ function bindEvents() {
       scene3d.setSelection(null);
       renderInspector(true);
       renderHierarchyList();
+      updateSelectionQuickBar();
     } else if (e.code === 'Space') {
       e.preventDefault();
       playBtn.click();
@@ -1729,6 +2152,7 @@ function duplicateSelected() {
   scene3d.setSelection(state.selection);
   renderInspector(true);
   renderHierarchyList();
+  updateSelectionQuickBar();
 }
 
 function deleteSelected() {
@@ -1745,6 +2169,7 @@ function deleteSelected() {
   scene3d.setSelection(null);
   renderInspector(true);
   renderHierarchyList();
+  updateSelectionQuickBar();
   updateAnalyticsUI();
 }
 

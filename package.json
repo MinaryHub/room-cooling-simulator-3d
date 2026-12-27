@@ -3,14 +3,95 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "3D 공간 냉방 시뮬레이터 — 방 치수·천장 높이·단내림·창문/습도 환경 설계, 칸막이·장애물 자유 배치 및 시판·커스텀 에어컨 3D 열유체 냉방 시뮬레이터",
+  "description": "3D 공간 냉방 시뮬레이터 — 방 치수·천장 높이·단내림·창문/습도 환경 설계, 칸막이·장애물 자유 배치 및 국내 시판 상용 에어컨 38종 3D 열유체 냉방 시뮬레이터",
+  "author": {
+    "name": "MinaryHub",
+    "email": "noreply@minaryhub.org"
+  },
+  "homepage": "https://github.com/MinaryHub/room-cooling-simulator-3d",
+  "main": "electron/main.cjs",
+  "desktopName": "room-cooling-simulator-3d.desktop",
   "scripts": {
     "start": "node server.js",
     "build": "node build.js",
-    "check": "node --check server.js && node --check build.js && node --check public/js/catalog.js && node --check public/js/cfd-solver.js && node --check public/js/scene3d.js && node --check public/js/app.js"
+    "icons": "node scripts/make-icons.mjs",
+    "check": "node --check server.js && node --check build.js && node --check scripts/make-icons.mjs && node --check public/js/catalog.js && node --check public/js/cfd-solver.js && node --check public/js/scene3d.js && node --check public/js/app.js",
+    "dist:win": "npm run icons && npm run build && electron-builder --win --x64 --publish never",
+    "dist:linux": "npm run icons && npm run build && electron-builder --linux --x64 --publish never",
+    "android:sync": "npm run icons && npm run build && npx cap sync android && node scripts/make-icons.mjs",
+    "android:apk": "npm run android:sync && cd android && ./gradlew --no-daemon assembleDebug"
   },
   "dependencies": {
     "express": "^4.21.2",
     "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "@capacitor/android": "^7.2.0",
+    "@capacitor/cli": "^7.2.0",
+    "@capacitor/core": "^7.2.0",
+    "electron": "^35.2.0",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "com.minaryhub.roomcoolingsim3d",
+    "productName": "RoomCoolingSim3D",
+    "copyright": "Copyright © 2026 MinaryHub",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**",
+      "electron/**",
+      "build/icon.png",
+      "package.json",
+      "!node_modules/**"
+    ],
+    "asar": true,
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        },
+        {
+          "target": "zip",
+          "arch": ["x64"]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "RoomCoolingSim3D-${version}-windows-${arch}.${ext}"
+    },
+    "nsis": {
+      "artifactName": "RoomCoolingSim3D-${version}-windows-${arch}-setup.${ext}",
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "shortcutName": "3D 공간 냉방 시뮬레이터",
+      "installerLanguages": [
+        "ko_KR",
+        "en_US"
+      ],
+      "language": "1042"
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": ["x64"]
+        },
+        {
+          "target": "deb",
+          "arch": ["x64"]
+        }
+      ],
+      "icon": "build/icons",
+      "category": "Science",
+      "maintainer": "MinaryHub <noreply@minaryhub.org>",
+      "synopsis": "3D 공간 냉방 및 상용 에어컨 기류 시뮬레이터",
+      "artifactName": "RoomCoolingSim3D-${version}-linux-${arch}.${ext}",
+      "syncDesktopName": true
+    }
   }
 }
