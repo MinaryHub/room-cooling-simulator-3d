@@ -3,6 +3,15 @@
  * 사용자 커스텀 모델 등록, 천장 높이 프리셋, 환경 요소, 칸막이 및 장애물 카탈로그
  */
 
+export const ROOM_PYEONG_PRESETS = [
+  { label: '5평 원룸', pyeong: 5, width: 4.3, depth: 3.85 },
+  { label: '8평 침실·투룸', pyeong: 8, width: 5.5, depth: 4.8 },
+  { label: '12평 거실', pyeong: 12, width: 7.2, depth: 5.5 },
+  { label: '18평 거실+주방', pyeong: 18, width: 8.8, depth: 6.75 },
+  { label: '25평 사무실', pyeong: 25, width: 10.4, depth: 7.95 },
+  { label: '35평 카페·매장', pyeong: 35, width: 12.2, depth: 9.5 },
+];
+
 export const CEILING_HEIGHT_PRESETS = [
   { label: '2.25m 구축', height: 2.25 },
   { label: '2.45m 아파트', height: 2.45 },

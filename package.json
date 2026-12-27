@@ -1,6 +1,6 @@
 {
   "name": "room-cooling-simulator-3d",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "3D 공간 냉방 시뮬레이터 — 방 치수·천장 높이·단내림·창문/습도 환경 설계, 칸막이·장애물 자유 배치 및 국내 시판 상용 에어컨 38종 3D 열유체 냉방 시뮬레이터",

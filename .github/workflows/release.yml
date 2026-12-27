@@ -121,18 +121,27 @@ jobs:
         run: |
           v=${TAG#v}
           TITLE="3D 공간 냉방 시뮬레이터 v${v} (Windows / Linux / Android)"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/* --clobber
-            gh release edit "$TAG" --title "$TITLE" --draft=false --latest
-          else
-            gh release create "$TAG" release-assets/* \
-              --title "$TITLE" \
-              --notes "### 플랫폼별 설치 파일 다운로드 (Windows / Linux / Android)
+          cat <<EOF > release-notes.md
+          ### 주요 업데이트 (v${v})
+          - **즉시 온도 파악**: 3D 바닥 구역별 온도 숫자 배지(\`22.7°C 시원\`), 마우스 호버 무클릭 온도·바람 툴팁, **\`⚡ 10분 후 결과\`** 원클릭 냉방 점프 추가
+          - **직관적 3D 직접 조작**: **\`🎯 바람 과녁\`** 드래그 풍향 조준, **\`✏️ 마우스로 바닥 칸막이 그리기\`**, 플로팅 에어컨 미니 리모컨, **\`Ctrl+Z\` / \`Ctrl+Y\`** 실행 취소·다시 실행 지원
+          - **초보자 맞춤 가이드**: \`① 방 크기 → ② 칸막이·가구 → ③ 에어컨 → ④ 환경·창문\` 단계별 탭, 평수(\`5평~35평\`) 원클릭 프리셋, **\`✨ 자동 추천\`** 상용 에어컨 배치, 쉬운 한줄 냉방 진단 카드 적용
+
+          ### 플랫폼별 설치 파일 다운로드 (Windows / Linux / Android)
           - **Windows 설치형**: \`RoomCoolingSim3D-${v}-windows-x64-setup.exe\`
           - **Windows 무설치 포터블**: \`RoomCoolingSim3D-${v}-windows-x64.zip\`
           - **Linux AppImage (범용 실행 파일)**: \`RoomCoolingSim3D-${v}-linux-x86_64.AppImage\`
           - **Linux Ubuntu/Debian 패키지**: \`RoomCoolingSim3D-${v}-linux-amd64.deb\`
           - **Android 모바일·태블릿 설치 패키지**: \`RoomCoolingSim3D-${v}-android.apk\`
-          - 무결성 해시: \`SHA256SUMS.txt\`" \
+          - **무결성 해시**: \`SHA256SUMS.txt\`
+          EOF
+          sed -i 's/^          //' release-notes.md
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes-file release-notes.md --draft=false --latest
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "$TITLE" \
+              --notes-file release-notes.md \
               --latest
           fi
