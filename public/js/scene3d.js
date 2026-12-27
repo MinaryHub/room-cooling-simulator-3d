@@ -107,7 +107,8 @@ function makeTextBadgeSprite(
     ctx.stroke();
 
     ctx.fillStyle = newColor;
-    ctx.font = '600 28px "Pretendard", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.font =
+      '600 28px "Pretendard", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(newText, canvas.width / 2, canvas.height / 2 + 1);
@@ -148,7 +149,7 @@ export class RoomCoolingScene3D {
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.07;
-    this.controls.maxPolarAngle = Math.PI * 0.54; // 아래에서 천장을 올려다보는 각도도 일부 허용
+    this.controls.maxPolarAngle = Math.PI * 0.54;
     this.controls.minDistance = 2.0;
     this.controls.maxDistance = 45;
     this.controls.target.set(0, 1.2, 0);
@@ -163,22 +164,29 @@ export class RoomCoolingScene3D {
     this.rulersGroup = new THREE.Group();
     this.entitiesGroup = new THREE.Group();
     this.visualsGroup = new THREE.Group();
+    this.zoneLabelsGroup = new THREE.Group();
     this.selectionGroup = new THREE.Group();
+    this.drawPreviewGroup = new THREE.Group();
+
     this.roomGroup.add(
       this.structureGroup,
       this.ceilingPlaneGroup,
       this.rulersGroup,
       this.entitiesGroup,
       this.visualsGroup,
-      this.selectionGroup
+      this.zoneLabelsGroup,
+      this.selectionGroup,
+      this.drawPreviewGroup
     );
 
     this.cutawayWalls = [];
     this.ceilingSlabMesh = null;
     this.interactiveRoots = [];
+    this.windTargetHandles = [];
     this.entityMeshMap = new Map();
     this.acAnimTargets = [];
     this.occupantBadges = new Map();
+    this.zoneBadgeMap = new Map();
 
     this.floorTexture = createFloorTileTexture();
     this.spriteTex = createRadialSpriteTexture();
@@ -186,13 +194,15 @@ export class RoomCoolingScene3D {
     this.selection = null;
     this.snapEnabled = true;
     this.probeMode = false;
+    this.drawPartitionPreset = null;
     this.currentState = null;
     this._lastRoomKey = '';
 
     this.visOptions = {
       particles: true,
       sliceY: true,
-      sliceYHeight: 1.1,
+      sliceYHeight: 1.05,
+      zoneLabels: true,
       sliceVertical: false,
       sliceVerticalAxis: 'x',
       sliceVerticalPos: 0.5,
@@ -211,7 +221,7 @@ export class RoomCoolingScene3D {
   }
 
   _setupLights() {
-    const hemi = new THREE.HemisphereLight('#dce8f7', '#1e293b', 1.05);
+    const hemi = new THREE.HemisphereLight('#dce8f7', '#1e293b', 1.08);
     this.scene.add(hemi);
 
     const dir = new THREE.DirectionalLight('#f8fafc', 1.25);
@@ -265,8 +275,8 @@ export class RoomCoolingScene3D {
 
   _initSlicePlanes() {
     this.sliceYCanvas = document.createElement('canvas');
-    this.sliceYCanvas.width = 112;
-    this.sliceYCanvas.height = 112;
+    this.sliceYCanvas.width = 120;
+    this.sliceYCanvas.height = 120;
     this.sliceYTex = new THREE.CanvasTexture(this.sliceYCanvas);
     this.sliceYTex.minFilter = THREE.LinearFilter;
     this.sliceYTex.magFilter = THREE.LinearFilter;
@@ -274,7 +284,7 @@ export class RoomCoolingScene3D {
     const matY = new THREE.MeshBasicMaterial({
       map: this.sliceYTex,
       transparent: true,
-      opacity: 0.56,
+      opacity: 0.64,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
@@ -299,7 +309,7 @@ export class RoomCoolingScene3D {
     const matV = new THREE.MeshBasicMaterial({
       map: this.sliceVTex,
       transparent: true,
-      opacity: 0.6,
+      opacity: 0.65,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
@@ -309,7 +319,7 @@ export class RoomCoolingScene3D {
 
     const borderV = new THREE.LineSegments(
       new THREE.EdgesGeometry(new THREE.PlaneGeometry(1, 1)),
-      new THREE.LineBasicMaterial({ color: '#f59e0b', transparent: true, opacity: 0.75 })
+      new THREE.LineBasicMaterial({ color: '#f59e0b', transparent: true, opacity: 0.78 })
     );
     this.sliceVMesh.add(borderV);
     this.visualsGroup.add(this.sliceVMesh);
@@ -327,11 +337,11 @@ export class RoomCoolingScene3D {
     volGeo.setDrawRange(0, 0);
 
     const volMat = new THREE.PointsMaterial({
-      size: 0.42,
+      size: 0.45,
       map: this.spriteTex,
       vertexColors: true,
       transparent: true,
-      opacity: 0.26,
+      opacity: 0.34,
       depthWrite: false,
     });
     this.volumePoints = new THREE.Points(volGeo, volMat);
@@ -390,7 +400,7 @@ export class RoomCoolingScene3D {
     this.probePos = { x: 2.0, y: 1.1, z: 2.0, active: false };
   }
 
-  /* ===================== 방 구조 및 천장면 3D 생성 ===================== */
+  /* ===================== 방 구조 및 객체 3D 동기화 ===================== */
 
   syncScene(state) {
     this.currentState = state;
@@ -412,6 +422,8 @@ export class RoomCoolingScene3D {
     if (roomKey !== this._lastRoomKey) {
       this._lastRoomKey = roomKey;
       this._rebuildRoomStructure(room);
+      this._clearGroup(this.zoneLabelsGroup);
+      this.zoneBadgeMap.clear();
     }
 
     this._rebuildEntities(room, acs, partitions, obstacles, envElements);
@@ -450,7 +462,6 @@ export class RoomCoolingScene3D {
     const cw = isL ? clamp(room.cutWidth || 2.0, 0.5, W - 1.0) : 0;
     const cd = isL ? clamp(room.cutDepth || 1.8, 0.5, D - 1.0) : 0;
 
-    // 1. 바닥
     this.floorTexture.repeat.set(W, D);
     const floorMat = new THREE.MeshStandardMaterial({
       map: this.floorTexture,
@@ -498,7 +509,6 @@ export class RoomCoolingScene3D {
     slabMesh.position.y = -0.005;
     this.structureGroup.add(slabMesh);
 
-    // 2. 천장면 (반투명 천장 슬래브 + 천장 1m 격자선 + 지붕 열환경 색상 반영)
     const ceilingTint =
       room.roofLoad === 'panel'
         ? '#7c2d12'
@@ -533,11 +543,10 @@ export class RoomCoolingScene3D {
     }
     const ceilGrid = new THREE.LineSegments(
       new THREE.BufferGeometry().setFromPoints(ceilGridPts),
-      new THREE.LineBasicMaterial({ color: '#38bdf8', transparent: true, opacity: 0.22 })
+      new THREE.LineBasicMaterial({ color: '#38bdf8', transparent: true, opacity: 0.2 })
     );
     this.ceilingPlaneGroup.add(ceilGrid);
 
-    // 3. 바닥 1m 치수 격자 및 코너 천장 높이 눈금자
     const gridPts = [];
     for (let x = 0; x <= W + 0.001; x += 1.0) {
       if (x > W) break;
@@ -549,13 +558,9 @@ export class RoomCoolingScene3D {
       const xEnd = isL && z < cd - 0.001 ? W - cw : W;
       gridPts.push(new THREE.Vector3(0, 0.004, z), new THREE.Vector3(xEnd, 0.004, z));
     }
-    // 좌측 후면 코너 수직 층고 눈금 스틱 (0.5m 단위 눈금)
     gridPts.push(new THREE.Vector3(-0.14, 0, 0), new THREE.Vector3(-0.14, H, 0));
     for (let yTick = 0.5; yTick <= H + 0.001; yTick += 0.5) {
-      gridPts.push(
-        new THREE.Vector3(-0.24, yTick, 0),
-        new THREE.Vector3(-0.04, yTick, 0)
-      );
+      gridPts.push(new THREE.Vector3(-0.24, yTick, 0), new THREE.Vector3(-0.04, yTick, 0));
     }
 
     const gridLines = new THREE.LineSegments(
@@ -564,7 +569,6 @@ export class RoomCoolingScene3D {
     );
     this.rulersGroup.add(gridLines);
 
-    // 4. 외벽 세그먼트
     const wallSegments = !isL
       ? [
           { x1: 0, z1: 0, x2: W, z2: 0, nx: 0, nz: 1, tag: 'north' },
@@ -634,7 +638,6 @@ export class RoomCoolingScene3D {
       });
     }
 
-    // 5. 치수 라벨
     const wLabel = makeTextBadgeSprite(`가로 ${W.toFixed(1)}m`);
     wLabel.position.set(W * 0.5, 0.16, D + 0.42);
 
@@ -742,7 +745,6 @@ export class RoomCoolingScene3D {
     const isCeilingFamily =
       spec.mountType === 'ceiling' || spec.mountType === 'ceiling-suspended';
 
-    // 천장형/현수형 에어컨이 천장 슬래브보다 아래로 내려와 있으면 전산볼트(현수 봉) 자동 렌더링!
     const dropGap = room.height - (yBase + h);
     if (isCeilingFamily && dropGap > 0.04) {
       const rodMat = new THREE.MeshStandardMaterial({
@@ -763,7 +765,6 @@ export class RoomCoolingScene3D {
     }
 
     if (spec.jetMode === 'ceiling-360') {
-      // 원형 360 천장 카세트
       const radius = w * 0.5;
       const bezel = new THREE.Mesh(
         new THREE.CylinderGeometry(radius, radius, h, 36),
@@ -830,7 +831,6 @@ export class RoomCoolingScene3D {
         root.add(slot);
       }
     } else if (spec.jetMode === 'portable') {
-      // 이동식 포터블 에어컨
       const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), bodyMat);
       body.position.y = h * 0.5;
       body.castShadow = true;
@@ -914,7 +914,6 @@ export class RoomCoolingScene3D {
         root.add(centerVane);
       }
     } else {
-      // 벽걸이형 / 창문형 / 천장 현수형 노출 유닛
       const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), bodyMat);
       body.position.y = h * 0.5;
       body.castShadow = true;
@@ -940,7 +939,6 @@ export class RoomCoolingScene3D {
       this.acAnimTargets.push({ ac, louverPivot });
     }
 
-    // 상태 배지 및 토출 방향 콘
     const badgeY = isCeilingFamily ? -0.24 : h + 0.22;
     if (ac.enabled) {
       const statusText = `${spec.shortName} · ${Number(ac.targetTemp).toFixed(0)}°C`;
@@ -1045,9 +1043,10 @@ export class RoomCoolingScene3D {
         : clamp(Number(env.y) || 0, 0, room.height - h);
 
     root.position.set(env.x, yBase, env.z);
-    root.rotation.y = ((Number(env.rotation) || 0) * Math.PI) / 180;
+    root.rotation.y = -((Number(env.rotation) || 0) * Math.PI) / 180;
 
     if (env.envKind === 'solar-window') {
+      root.rotation.y = ((Number(env.rotation) || 0) * Math.PI) / 180;
       const glass = new THREE.Mesh(
         new THREE.BoxGeometry(w, h, d),
         new THREE.MeshStandardMaterial({
@@ -1066,7 +1065,7 @@ export class RoomCoolingScene3D {
       frame.position.y = h * 0.5;
 
       const badge = makeTextBadgeSprite(
-        `일사창 ${env.heatWatts}W`,
+        `햇빛창 +${env.heatWatts}W`,
         'rgba(58, 32, 8, 0.9)',
         'rgba(251, 191, 36, 0.75)',
         '#fef3c7',
@@ -1076,6 +1075,7 @@ export class RoomCoolingScene3D {
       badge.position.y = h + 0.2;
       root.add(glass, frame, badge);
     } else if (env.envKind === 'open-door') {
+      root.rotation.y = ((Number(env.rotation) || 0) * Math.PI) / 180;
       const frameMat = new THREE.MeshStandardMaterial({ color: '#78350f', roughness: 0.7 });
       const opening = new THREE.Mesh(
         new THREE.BoxGeometry(w, h, 0.05),
@@ -1087,7 +1087,6 @@ export class RoomCoolingScene3D {
       );
       opening.position.y = h * 0.5;
 
-      // 반쯤 열린 문짝 표현
       const leaf = new THREE.Mesh(new THREE.BoxGeometry(w * 0.92, h * 0.98, 0.045), frameMat);
       leaf.position.set(-w * 0.18, h * 0.49, w * 0.36);
       leaf.rotation.y = 0.85;
@@ -1172,7 +1171,7 @@ export class RoomCoolingScene3D {
       );
       bar.position.y = h * 0.5;
       const badge = makeTextBadgeSprite(
-        `조명발열 ${env.heatWatts}W`,
+        `조명열 +${env.heatWatts}W`,
         'rgba(54, 42, 10, 0.9)',
         '#facc15',
         '#fef9c3',
@@ -1182,7 +1181,6 @@ export class RoomCoolingScene3D {
       badge.position.y = -0.22;
       root.add(bar, badge);
     } else {
-      // 주방 인덕션 조리 열원 등 바닥 환경 열원
       const body = new THREE.Mesh(
         new THREE.BoxGeometry(w, h, d),
         new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.6 })
@@ -1200,7 +1198,7 @@ export class RoomCoolingScene3D {
       }
 
       const badge = makeTextBadgeSprite(
-        `조리열원 ${env.heatWatts}W`,
+        `조리열 +${env.heatWatts}W`,
         'rgba(58, 20, 10, 0.92)',
         '#f97316',
         '#ffedd5',
@@ -1222,7 +1220,8 @@ export class RoomCoolingScene3D {
     const y = Number(part.y) || 0;
 
     root.position.set(part.x, y, part.z);
-    root.rotation.y = ((Number(part.rotation) || 0) * Math.PI) / 180;
+    // CFD 솔버의 lx = rx*cos(rad) + rz*sin(rad) 방향과 대각선 각도까지 100% 일치하도록 -rad 회전
+    root.rotation.y = -((Number(part.rotation) || 0) * Math.PI) / 180;
 
     if (part.material === 'glass') {
       const glassMat = new THREE.MeshPhysicalMaterial({
@@ -1306,7 +1305,7 @@ export class RoomCoolingScene3D {
     const y = Number(obs.y) || 0;
 
     root.position.set(obs.x, y, obs.z);
-    root.rotation.y = ((Number(obs.rotation) || 0) * Math.PI) / 180;
+    root.rotation.y = -((Number(obs.rotation) || 0) * Math.PI) / 180;
 
     const mainMat = new THREE.MeshStandardMaterial({
       color: obs.color || '#64748b',
@@ -1469,7 +1468,7 @@ export class RoomCoolingScene3D {
     return root;
   }
 
-  /* ===================== 선택 하이라이트 및 시점 ===================== */
+  /* ===================== 선택 하이라이트 및 🎯 바람 방향 과녁 핸들 ===================== */
 
   setSelection(sel) {
     this.selection = sel;
@@ -1478,6 +1477,7 @@ export class RoomCoolingScene3D {
 
   _rebuildSelectionHighlight() {
     this._clearGroup(this.selectionGroup);
+    this.windTargetHandles = [];
     if (!this.selection || !this.currentState) return;
 
     const { type, id } = this.selection;
@@ -1487,11 +1487,12 @@ export class RoomCoolingScene3D {
     let bw = 1;
     let bh = 1;
     let bd = 1;
+    let selectedAc = null;
 
     if (type === 'ac') {
-      const item = this.currentState.acs.find((a) => a.id === id);
-      if (!item) return;
-      const spec = getAcSpec(item.modelId);
+      selectedAc = this.currentState.acs.find((a) => a.id === id);
+      if (!selectedAc) return;
+      const spec = getAcSpec(selectedAc.modelId);
       bw = spec.dimensions.w + 0.1;
       bh = spec.dimensions.h + 0.1;
       bd = spec.dimensions.d + 0.1;
@@ -1535,19 +1536,113 @@ export class RoomCoolingScene3D {
     ring.rotation.x = -Math.PI / 2;
     ring.position.y = -targetGroup.position.y + 0.015;
 
-    const arrow = new THREE.Mesh(
-      new THREE.ConeGeometry(0.11, 0.28, 12),
-      new THREE.MeshBasicMaterial({ color: '#38bdf8' })
-    );
-    arrow.rotation.x = Math.PI / 2;
-    arrow.position.set(0, -targetGroup.position.y + 0.04, ringRadius + 0.16);
-
     const wrap = new THREE.Group();
     wrap.position.copy(targetGroup.position);
     wrap.rotation.copy(targetGroup.rotation);
-    wrap.add(wire, ring, arrow);
+    wrap.add(wire, ring);
     this.selectionGroup.add(wrap);
+
+    // 단일 방향 토출 에어컨은 바닥에 '🎯 바람 방향 과녁 핸들'을 생성해 드래그만으로 풍향 조준 가능!
+    if (selectedAc) {
+      const spec = getAcSpec(selectedAc.modelId);
+      const isOmni =
+        spec.jetMode === 'ceiling-4way' ||
+        spec.jetMode === 'ceiling-2way' ||
+        spec.jetMode === 'ceiling-360';
+
+      if (!isOmni) {
+        const room = this.currentState.room;
+        const rotRad = ((Number(selectedAc.rotation) || 0) * Math.PI) / 180;
+        const pitchDeg = Number(selectedAc.vanePitch) ?? spec.defaultVanePitch;
+        const nozzleY =
+          targetGroup.position.y +
+          (spec.mountType === 'floor' ? spec.dimensions.h * 0.72 : 0.16);
+
+        // 상하 각도에 따라 바닥 과녁 거리 계산 (1.1m ~ 4.2m)
+        const reachDist = clamp(2.3 + pitchDeg * 0.035, 1.0, 4.4);
+        const tx = clamp(
+          selectedAc.x + Math.sin(rotRad) * reachDist,
+          0.3,
+          room.width - 0.3
+        );
+        const tz = clamp(
+          selectedAc.z + Math.cos(rotRad) * reachDist,
+          0.3,
+          room.depth - 0.3
+        );
+
+        const targetHandle = new THREE.Group();
+        targetHandle.position.set(tx, 0.03, tz);
+        targetHandle.userData.windAimAcId = selectedAc.id;
+
+        const outerRing = new THREE.Mesh(
+          new THREE.RingGeometry(0.24, 0.32, 32),
+          new THREE.MeshBasicMaterial({
+            color: '#22d3ee',
+            side: THREE.DoubleSide,
+            transparent: true,
+            opacity: 0.95,
+          })
+        );
+        outerRing.rotation.x = -Math.PI / 2;
+
+        const innerDisc = new THREE.Mesh(
+          new THREE.CircleGeometry(0.18, 24),
+          new THREE.MeshBasicMaterial({
+            color: '#0ea5e9',
+            side: THREE.DoubleSide,
+            transparent: true,
+            opacity: 0.55,
+          })
+        );
+        innerDisc.rotation.x = -Math.PI / 2;
+        innerDisc.position.y = 0.004;
+
+        // 클릭 영역을 넉넉하게 확보하는 투명 히트 디스크
+        const hitDisc = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.42, 0.42, 0.18, 16),
+          new THREE.MeshBasicMaterial({ visible: false })
+        );
+        hitDisc.position.y = 0.08;
+
+        const aimBadge = makeTextBadgeSprite(
+          '🎯 바람 과녁 (끌어서 조준)',
+          'rgba(6, 40, 58, 0.94)',
+          '#22d3ee',
+          '#cffafe',
+          1.45,
+          0.34
+        );
+        aimBadge.position.y = 0.32;
+
+        targetHandle.add(outerRing, innerDisc, hitDisc, aimBadge);
+        this.selectionGroup.add(targetHandle);
+        this.windTargetHandles.push(targetHandle);
+
+        // 에어컨 노즐에서 과녁까지 이어지는 바람 궤적 호(Arc)
+        const startVec = new THREE.Vector3(selectedAc.x, nozzleY, selectedAc.z);
+        const midVec = new THREE.Vector3(
+          (selectedAc.x + tx) * 0.5,
+          Math.max(0.5, nozzleY * 0.68),
+          (selectedAc.z + tz) * 0.5
+        );
+        const endVec = new THREE.Vector3(tx, 0.08, tz);
+        const curve = new THREE.QuadraticBezierCurve3(startVec, midVec, endVec);
+        const arcPts = curve.getPoints(20);
+        const arcLine = new THREE.Line(
+          new THREE.BufferGeometry().setFromPoints(arcPts),
+          new THREE.LineBasicMaterial({
+            color: '#22d3ee',
+            transparent: true,
+            opacity: 0.75,
+          })
+        );
+        this.selectionGroup.add(arcLine);
+      }
+    }
   }
+
+  /* ===================== 카메라 · 칸막이 그리기 · 보기 옵션 ===================== */
 
   setCameraPreset(preset) {
     if (!this.currentState) return;
@@ -1572,9 +1667,23 @@ export class RoomCoolingScene3D {
     this.snapEnabled = Boolean(enabled);
   }
 
+  setDrawPartitionMode(presetIdOrNull) {
+    this.drawPartitionPreset = presetIdOrNull || null;
+    this._clearGroup(this.drawPreviewGroup);
+    if (this.drawPartitionPreset) {
+      this.setProbeMode(false);
+      this.renderer.domElement.style.cursor = 'crosshair';
+    } else {
+      this.renderer.domElement.style.cursor = 'default';
+    }
+  }
+
   setProbeMode(enabled) {
     this.probeMode = Boolean(enabled);
-    if (!this.probeMode) {
+    if (this.probeMode) {
+      this.drawPartitionPreset = null;
+      this._clearGroup(this.drawPreviewGroup);
+    } else {
       this.probeGroup.visible = false;
       this.probePos.active = false;
       if (this.callbacks.onProbeSample) {
@@ -1591,6 +1700,7 @@ export class RoomCoolingScene3D {
   applyVisOptions() {
     this.particleSystem.visible = Boolean(this.visOptions.particles);
     this.sliceYMesh.visible = Boolean(this.visOptions.sliceY);
+    this.zoneLabelsGroup.visible = Boolean(this.visOptions.zoneLabels);
     this.sliceVMesh.visible = Boolean(this.visOptions.sliceVertical);
     this.volumePoints.visible = Boolean(this.visOptions.volume);
     this.vectorInstanced.visible = Boolean(this.visOptions.vectors);
@@ -1600,6 +1710,7 @@ export class RoomCoolingScene3D {
     if (this.currentState) {
       this._updateSliceTransforms(this.currentState.room);
       this._refreshSlicesNow();
+      this._updateZoneFloorBadges();
       if (this.visOptions.volume || this.visOptions.vectors) {
         this._refreshVolumeAndVectors();
       }
@@ -1611,7 +1722,7 @@ export class RoomCoolingScene3D {
     const D = room.depth;
     const H = room.height;
 
-    const y = clamp(Number(this.visOptions.sliceYHeight) || 1.1, 0.12, H - 0.1);
+    const y = clamp(Number(this.visOptions.sliceYHeight) || 1.05, 0.12, H - 0.1);
     this.sliceYMesh.scale.set(W, D, 1);
     this.sliceYMesh.position.set(W * 0.5, y, D * 0.5);
 
@@ -1627,14 +1738,19 @@ export class RoomCoolingScene3D {
     }
   }
 
+  /* ===================== 마우스 호버 온도 · 과녁 조준 · 칸막이 그리기 · 드래그 ===================== */
+
   _bindPointerEvents() {
     const dom = this.renderer.domElement;
     const raycaster = new THREE.Raycaster();
     const ndc = new THREE.Vector2();
     const dragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    const hoverPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -1.0);
     const hitPoint = new THREE.Vector3();
 
     let dragging = null;
+    let aimingWind = null;
+    let drawingWall = null;
     let downScreen = null;
 
     const toNDC = (ev) => {
@@ -1643,12 +1759,37 @@ export class RoomCoolingScene3D {
       ndc.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
     };
 
+    dom.addEventListener('pointerleave', () => {
+      if (this.callbacks.onHoverTemp) {
+        this.callbacks.onHoverTemp({ active: false });
+      }
+    });
+
     dom.addEventListener('pointerdown', (ev) => {
       if (ev.button !== 0 || !this.currentState) return;
       downScreen = { x: ev.clientX, y: ev.clientY };
       toNDC(ev);
       raycaster.setFromCamera(ndc, this.camera);
 
+      // 1. ✏️ 마우스로 칸막이 직접 그리기 모드
+      if (this.drawPartitionPreset) {
+        dragPlane.set(new THREE.Vector3(0, 1, 0), 0);
+        if (raycaster.ray.intersectPlane(dragPlane, hitPoint)) {
+          const local = this.roomGroup.worldToLocal(hitPoint.clone());
+          const room = this.currentState.room;
+          let sx = clamp(local.x, 0.08, room.width - 0.08);
+          let sz = clamp(local.z, 0.08, room.depth - 0.08);
+          if (this.snapEnabled) {
+            sx = Math.round(sx * 10) / 10;
+            sz = Math.round(sz * 10) / 10;
+          }
+          drawingWall = { sx, sz, ex: sx, ez: sz, presetId: this.drawPartitionPreset };
+          this.controls.enabled = false;
+        }
+        return;
+      }
+
+      // 2. 온도 측정 핀 고정 모드
       if (this.probeMode) {
         dragPlane.set(new THREE.Vector3(0, 1, 0), 0);
         if (raycaster.ray.intersectPlane(dragPlane, hitPoint)) {
@@ -1658,6 +1799,23 @@ export class RoomCoolingScene3D {
         return;
       }
 
+      // 3. 🎯 바람 방향 과녁 핸들 드래그 검사 (최우선)
+      if (this.windTargetHandles.length > 0) {
+        const aimHits = raycaster.intersectObjects(this.windTargetHandles, true);
+        if (aimHits.length > 0) {
+          let hNode = aimHits[0].object;
+          while (hNode && !hNode.userData?.windAimAcId) hNode = hNode.parent;
+          if (hNode && hNode.userData?.windAimAcId) {
+            if (this.callbacks.onDragStart) this.callbacks.onDragStart();
+            aimingWind = { acId: hNode.userData.windAimAcId };
+            this.controls.enabled = false;
+            dom.style.cursor = 'grabbing';
+            return;
+          }
+        }
+      }
+
+      // 4. 일반 객체 선택 및 위치 드래그
       const hits = raycaster.intersectObjects(this.interactiveRoots, true);
       if (hits.length > 0) {
         let node = hits[0].object;
@@ -1674,6 +1832,7 @@ export class RoomCoolingScene3D {
           dragPlane.set(new THREE.Vector3(0, 1, 0), -worldPos.y);
 
           if (raycaster.ray.intersectPlane(dragPlane, hitPoint)) {
+            if (this.callbacks.onDragStart) this.callbacks.onDragStart();
             const localHit = this.roomGroup.worldToLocal(hitPoint.clone());
             dragging = {
               entity,
@@ -1690,32 +1849,132 @@ export class RoomCoolingScene3D {
 
     window.addEventListener('pointermove', (ev) => {
       if (!this.currentState) return;
-      if (!dragging) {
-        const rect = dom.getBoundingClientRect();
-        if (
-          ev.clientX >= rect.left &&
-          ev.clientX <= rect.right &&
-          ev.clientY >= rect.top &&
-          ev.clientY <= rect.bottom
-        ) {
-          toNDC(ev);
-          raycaster.setFromCamera(ndc, this.camera);
-          if (this.probeMode) {
-            dom.style.cursor = 'crosshair';
-          } else {
-            const hits = raycaster.intersectObjects(this.interactiveRoots, true);
-            dom.style.cursor = hits.length > 0 ? 'grab' : 'default';
+      const room = this.currentState.room;
+
+      // A. 칸막이 직접 그리기 프리뷰 업데이트
+      if (drawingWall) {
+        toNDC(ev);
+        raycaster.setFromCamera(ndc, this.camera);
+        dragPlane.set(new THREE.Vector3(0, 1, 0), 0);
+        if (raycaster.ray.intersectPlane(dragPlane, hitPoint)) {
+          const local = this.roomGroup.worldToLocal(hitPoint.clone());
+          let ex = clamp(local.x, 0.08, room.width - 0.08);
+          let ez = clamp(local.z, 0.08, room.depth - 0.08);
+          if (this.snapEnabled) {
+            ex = Math.round(ex * 10) / 10;
+            ez = Math.round(ez * 10) / 10;
+          }
+          drawingWall.ex = ex;
+          drawingWall.ez = ez;
+          this._updateDrawWallPreview(drawingWall, room);
+        }
+        return;
+      }
+
+      // B. 🎯 바람 방향 과녁 드래그 중 실시간 풍향 회전·상하 각도 조준
+      if (aimingWind) {
+        toNDC(ev);
+        raycaster.setFromCamera(ndc, this.camera);
+        dragPlane.set(new THREE.Vector3(0, 1, 0), 0);
+        if (raycaster.ray.intersectPlane(dragPlane, hitPoint)) {
+          const local = this.roomGroup.worldToLocal(hitPoint.clone());
+          const tx = clamp(local.x, 0.2, room.width - 0.2);
+          const tz = clamp(local.z, 0.2, room.depth - 0.2);
+          const ac = this.currentState.acs.find((a) => a.id === aimingWind.acId);
+          if (ac) {
+            const spec = getAcSpec(ac.modelId);
+            const dx = tx - ac.x;
+            const dz = tz - ac.z;
+            const dist = Math.max(0.4, Math.hypot(dx, dz));
+            const newRot = Math.round((Math.atan2(dx, dz) * 180) / Math.PI);
+            const acNode = this.entityMeshMap.get(`ac:${ac.id}`);
+            const nozzleY =
+              (acNode ? acNode.position.y : Number(ac.y) || 0) +
+              (spec.mountType === 'floor' ? spec.dimensions.h * 0.72 : 0.16);
+            const newPitch = clamp(
+              Math.round((Math.atan2(0.85 - nozzleY, dist) * 180) / Math.PI),
+              -68,
+              25
+            );
+            if (this.callbacks.onItemMoved) {
+              this.callbacks.onItemMoved(
+                { type: 'ac', id: ac.id },
+                { rotation: newRot, vanePitch: newPitch }
+              );
+            }
+            if (acNode) {
+              acNode.rotation.y = (newRot * Math.PI) / 180;
+            }
+            this._rebuildSelectionHighlight();
           }
         }
         return;
       }
 
+      // C. 드래그 중이 아닐 때: 커서 호버 실시간 온도·바람 툴팁 & 커서 모양 업데이트
+      if (!dragging) {
+        const rect = dom.getBoundingClientRect();
+        const insideCanvas =
+          ev.clientX >= rect.left &&
+          ev.clientX <= rect.right &&
+          ev.clientY >= rect.top &&
+          ev.clientY <= rect.bottom;
+
+        if (!insideCanvas) {
+          if (this.callbacks.onHoverTemp) this.callbacks.onHoverTemp({ active: false });
+          return;
+        }
+
+        toNDC(ev);
+        raycaster.setFromCamera(ndc, this.camera);
+
+        if (this.drawPartitionPreset || this.probeMode) {
+          dom.style.cursor = 'crosshair';
+        } else {
+          const aimHits =
+            this.windTargetHandles.length > 0
+              ? raycaster.intersectObjects(this.windTargetHandles, true)
+              : [];
+          if (aimHits.length > 0) {
+            dom.style.cursor = 'grab';
+          } else {
+            const hits = raycaster.intersectObjects(this.interactiveRoots, true);
+            dom.style.cursor = hits.length > 0 ? 'grab' : 'default';
+          }
+        }
+
+        // 마우스 포인터 위치의 실내 생활권(1.0m 높이) 온도 실시간 조회
+        if (this.callbacks.onHoverTemp && ev.pointerType !== 'touch') {
+          const sampleH = clamp(Number(this.visOptions.sliceYHeight) || 1.05, 0.2, room.height - 0.2);
+          hoverPlane.set(new THREE.Vector3(0, 1, 0), -sampleH);
+          if (raycaster.ray.intersectPlane(hoverPlane, hitPoint)) {
+            const local = this.roomGroup.worldToLocal(hitPoint.clone());
+            if (!isPointOutsideRoom(room, local.x, local.z)) {
+              const s = this.solver.samplePoint(local.x, sampleH, local.z);
+              this.callbacks.onHoverTemp({
+                active: true,
+                clientX: ev.clientX,
+                clientY: ev.clientY,
+                x: local.x,
+                z: local.z,
+                temp: s.temp,
+                speed: s.speed,
+              });
+              return;
+            }
+          }
+          this.callbacks.onHoverTemp({ active: false });
+        }
+        return;
+      }
+
+      // D. 객체 위치 드래그 이동
+      if (this.callbacks.onHoverTemp) this.callbacks.onHoverTemp({ active: false });
       toNDC(ev);
       raycaster.setFromCamera(ndc, this.camera);
       if (!raycaster.ray.intersectPlane(dragPlane, hitPoint)) return;
 
       const localHit = this.roomGroup.worldToLocal(hitPoint.clone());
-      const room = this.currentState.room;
       let nx = localHit.x + dragging.offsetX;
       let nz = localHit.z + dragging.offsetZ;
 
@@ -1760,11 +2019,7 @@ export class RoomCoolingScene3D {
           (e) => e.id === dragging.entity.id
         );
         if (env && env.mount === 'wall') {
-          const snapped = this._trySnapToNearestWall(
-            updatePayload.x,
-            updatePayload.z,
-            0.08
-          );
+          const snapped = this._trySnapToNearestWall(updatePayload.x, updatePayload.z, 0.08);
           if (snapped) {
             updatePayload.x = Number(snapped.x.toFixed(2));
             updatePayload.z = Number(snapped.z.toFixed(2));
@@ -1786,13 +2041,50 @@ export class RoomCoolingScene3D {
     });
 
     window.addEventListener('pointerup', (ev) => {
+      if (drawingWall) {
+        const len = Math.hypot(
+          drawingWall.ex - drawingWall.sx,
+          drawingWall.ez - drawingWall.sz
+        );
+        const presetId = drawingWall.presetId;
+        const cx = (drawingWall.sx + drawingWall.ex) * 0.5;
+        const cz = (drawingWall.sz + drawingWall.ez) * 0.5;
+        const rotDeg = Math.round(
+          (Math.atan2(drawingWall.ez - drawingWall.sz, drawingWall.ex - drawingWall.sx) *
+            180) /
+            Math.PI
+        );
+        drawingWall = null;
+        this._clearGroup(this.drawPreviewGroup);
+        this.controls.enabled = true;
+
+        if (len >= 0.35 && this.callbacks.onPartitionDrawn) {
+          this.callbacks.onPartitionDrawn({
+            presetId,
+            x: Number(cx.toFixed(2)),
+            z: Number(cz.toFixed(2)),
+            w: Number(len.toFixed(2)),
+            rotation: rotDeg,
+          });
+        }
+        return;
+      }
+
+      if (aimingWind) {
+        aimingWind = null;
+        this.controls.enabled = true;
+        dom.style.cursor = 'grab';
+        return;
+      }
+
       if (dragging) {
         dragging = null;
         this.controls.enabled = true;
         dom.style.cursor = 'grab';
         return;
       }
-      if (downScreen && !this.probeMode) {
+
+      if (downScreen && !this.probeMode && !this.drawPartitionPreset) {
         const dist = Math.hypot(ev.clientX - downScreen.x, ev.clientY - downScreen.y);
         if (dist < 5) {
           toNDC(ev);
@@ -1806,6 +2098,40 @@ export class RoomCoolingScene3D {
       }
       downScreen = null;
     });
+  }
+
+  _updateDrawWallPreview(dw, room) {
+    this._clearGroup(this.drawPreviewGroup);
+    const len = Math.hypot(dw.ex - dw.sx, dw.ez - dw.sz);
+    if (len < 0.1) return;
+
+    const cx = (dw.sx + dw.ex) * 0.5;
+    const cz = (dw.sz + dw.ez) * 0.5;
+    const angle = Math.atan2(dw.ez - dw.sz, dw.ex - dw.sx);
+    const h = Math.min(2.0, room.height);
+
+    const mesh = new THREE.Mesh(
+      new THREE.BoxGeometry(len, h, 0.09),
+      new THREE.MeshBasicMaterial({
+        color: '#22d3ee',
+        transparent: true,
+        opacity: 0.45,
+      })
+    );
+    mesh.position.set(cx, h * 0.5, cz);
+    mesh.rotation.y = -angle;
+
+    const badge = makeTextBadgeSprite(
+      `칸막이 길이 ${len.toFixed(2)}m`,
+      'rgba(6, 40, 58, 0.95)',
+      '#22d3ee',
+      '#cffafe',
+      1.35,
+      0.35
+    );
+    badge.position.set(cx, h + 0.25, cz);
+
+    this.drawPreviewGroup.add(mesh, badge);
   }
 
   _trySnapToNearestWall(x, z, wallOffset) {
@@ -1843,7 +2169,7 @@ export class RoomCoolingScene3D {
     const pz = clamp(lz, 0.1, room.depth - 0.1);
     if (isPointOutsideRoom(room, px, pz)) return;
 
-    const py = clamp(Number(this.visOptions.sliceYHeight) || 1.1, 0.2, room.height - 0.2);
+    const py = clamp(Number(this.visOptions.sliceYHeight) || 1.05, 0.2, room.height - 0.2);
     this.probePos = { x: px, y: py, z: pz, active: true };
     this.probeGroup.position.set(px, 0, pz);
     this.probeGroup.visible = true;
@@ -1854,7 +2180,7 @@ export class RoomCoolingScene3D {
     if (!this.probePos.active || !this.probeGroup.visible) return;
     const s = this.solver.samplePoint(this.probePos.x, this.probePos.y, this.probePos.z);
     this.probeBadge.userData.updateText(
-      `센서 ${s.temp.toFixed(1)}°C · ${s.speed.toFixed(2)}m/s`
+      `측정핀 ${s.temp.toFixed(1)}°C · ${s.speed.toFixed(2)}m/s`
     );
     if (this.callbacks.onProbeSample) {
       this.callbacks.onProbeSample({
@@ -1867,6 +2193,8 @@ export class RoomCoolingScene3D {
       });
     }
   }
+
+  /* ===================== 프레임별 3D 열화상 · 구역 온도 숫자 업데이트 ===================== */
 
   updateThermalVisuals(realDt, state, isPlaying) {
     if (!state || !this.solver.temp) return;
@@ -1887,10 +2215,11 @@ export class RoomCoolingScene3D {
     }
 
     this._sliceTimer += dt;
-    if (this._sliceTimer >= 0.12) {
+    if (this._sliceTimer >= 0.14) {
       this._sliceTimer = 0;
       this._refreshSlicesNow();
       this._updateOccupantBadges();
+      this._updateZoneFloorBadges();
       this._updateProbeReading();
     }
 
@@ -1899,6 +2228,60 @@ export class RoomCoolingScene3D {
       this._volTimer = 0;
       if (this.visOptions.volume || this.visOptions.vectors) {
         this._refreshVolumeAndVectors();
+      }
+    }
+  }
+
+  _updateZoneFloorBadges() {
+    if (!this.visOptions.zoneLabels || !this.currentState || !this.solver.temp) return;
+    const metrics = this.solver.computeMetrics(
+      this.currentState.acs,
+      this.currentState.obstacles,
+      this.currentState.envElements || []
+    );
+
+    const seen = new Set();
+    for (const z of metrics.zoneReadings) {
+      seen.add(z.id);
+      let sprite = this.zoneBadgeMap.get(z.id);
+      if (!sprite) {
+        sprite = makeTextBadgeSprite(
+          `${z.temp.toFixed(1)}°C`,
+          'rgba(10, 24, 38, 0.88)',
+          'rgba(56, 189, 248, 0.65)',
+          '#f0f9ff',
+          1.16,
+          0.37
+        );
+        this.zoneLabelsGroup.add(sprite);
+        this.zoneBadgeMap.set(z.id, sprite);
+      }
+      sprite.position.set(z.x, 0.24, z.z);
+
+      let bg = 'rgba(15, 25, 38, 0.86)';
+      let border = 'rgba(148, 163, 184, 0.55)';
+      let txt = '#f8fafc';
+      let tag = `${z.temp.toFixed(1)}°C`;
+
+      if (z.temp <= 24.8) {
+        bg = 'rgba(8, 42, 52, 0.9)';
+        border = '#2dd4bf';
+        txt = '#ccfbf1';
+        tag = `${z.temp.toFixed(1)}°C 시원`;
+      } else if (z.temp >= 28.0) {
+        bg = 'rgba(58, 22, 14, 0.9)';
+        border = '#fb923c';
+        txt = '#ffedd5';
+        tag = `${z.temp.toFixed(1)}°C 더움`;
+      }
+
+      sprite.userData.updateText(tag, bg, border, txt);
+    }
+
+    for (const [key, sp] of this.zoneBadgeMap.entries()) {
+      if (!seen.has(key)) {
+        this.zoneLabelsGroup.remove(sp);
+        this.zoneBadgeMap.delete(key);
       }
     }
   }
@@ -2017,7 +2400,7 @@ export class RoomCoolingScene3D {
       const ctx = this.sliceYCanvas.getContext('2d');
       const img = ctx.createImageData(cw, ch);
       const data = img.data;
-      const y = clamp(Number(this.visOptions.sliceYHeight) || 1.1, 0.1, room.height - 0.1);
+      const y = clamp(Number(this.visOptions.sliceYHeight) || 1.05, 0.1, room.height - 0.1);
 
       for (let py = 0; py < ch; py++) {
         const z = ((py + 0.5) / ch) * room.depth;
@@ -2038,7 +2421,7 @@ export class RoomCoolingScene3D {
           data[idx4] = isContour ? Math.min(255, r + 48) : r;
           data[idx4 + 1] = isContour ? Math.min(255, g + 48) : g;
           data[idx4 + 2] = isContour ? Math.min(255, b + 48) : b;
-          data[idx4 + 3] = isContour ? 235 : 195;
+          data[idx4 + 3] = isContour ? 238 : 205;
         }
       }
       ctx.putImageData(img, 0, 0);
@@ -2075,7 +2458,7 @@ export class RoomCoolingScene3D {
           data[idx4] = isContour ? Math.min(255, r + 48) : r;
           data[idx4 + 1] = isContour ? Math.min(255, g + 48) : g;
           data[idx4 + 2] = isContour ? Math.min(255, b + 48) : b;
-          data[idx4 + 3] = 205;
+          data[idx4 + 3] = 210;
         }
       }
       ctx.putImageData(img, 0, 0);
@@ -2222,7 +2605,6 @@ export class RoomCoolingScene3D {
       }
     }
 
-    // 위에서 내려다볼 때는 천장 슬래브를 0.09로 투명하게, 아래에서 올려다볼 때는 0.48로 선명하게 표현
     if (this.ceilingSlabMesh && this.currentState) {
       const lookingUp = this.camera.position.y < this.currentState.room.height * 0.88;
       const targetCeilOp = lookingUp ? 0.48 : 0.09;

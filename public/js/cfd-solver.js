@@ -874,23 +874,37 @@ export class CoolingCFDSolver {
           }
 
           const x = (ix + 0.5) * dx;
-          const backX = clamp(x - this.u[id] * dt, 0.5 * dx, (nx - 0.5) * dx);
-          const backY = clamp(y - this.v[id] * dt, 0.5 * dy, (ny - 0.5) * dy);
-          const backZ = clamp(z - this.w[id] * dt, 0.5 * dz, (nz - 0.5) * dz);
-
-          const midIx = clamp(Math.floor(((x + backX) * 0.5) / dx), 0, nx - 1);
-          const midIy = clamp(Math.floor(((y + backY) * 0.5) / dy), 0, ny - 1);
-          const midIz = clamp(Math.floor(((z + backZ) * 0.5) / dz), 0, nz - 1);
-          const targetIx = clamp(Math.floor(backX / dx), 0, nx - 1);
-          const targetIy = clamp(Math.floor(backY / dy), 0, ny - 1);
-          const targetIz = clamp(Math.floor(backZ / dz), 0, nz - 1);
-
+          const ux = this.u[id];
+          const uy = this.v[id];
+          const uz = this.w[id];
           let advT = curT;
-          if (
-            this.blockage[this.idx(midIx, midIy, midIz)] < 0.95 &&
-            this.blockage[this.idx(targetIx, targetIy, targetIz)] < 0.95
-          ) {
-            advT = this.sampleFieldTrilinear(this.temp, backX, backY, backZ);
+
+          if (Math.abs(ux) + Math.abs(uy) + Math.abs(uz) > 0.015) {
+            const spd = Math.hypot(ux, uy, uz);
+            const traceDt = Math.min(dt, 0.95 / Math.max(0.25, spd));
+            const minBx = ix > 0 ? 1.15 * dx : 0.5 * dx;
+            const maxBx = ix < nx - 1 ? (nx - 1.15) * dx : (nx - 0.5) * dx;
+            const minBz = iz > 0 ? 1.15 * dz : 0.5 * dz;
+            const maxBz = iz < nz - 1 ? (nz - 1.15) * dz : (nz - 0.5) * dz;
+
+            const backX = clamp(x - ux * traceDt, minBx, maxBx);
+            const backY = clamp(y - uy * traceDt, 0.5 * dy, (ny - 0.55) * dy);
+            const backZ = clamp(z - uz * traceDt, minBz, maxBz);
+
+            const midIx = clamp(Math.floor(((x + backX) * 0.5) / dx), 0, nx - 1);
+            const midIy = clamp(Math.floor(((y + backY) * 0.5) / dy), 0, ny - 1);
+            const midIz = clamp(Math.floor(((z + backZ) * 0.5) / dz), 0, nz - 1);
+            const targetIx = clamp(Math.floor(backX / dx), 0, nx - 1);
+            const targetIy = clamp(Math.floor(backY / dy), 0, ny - 1);
+            const targetIz = clamp(Math.floor(backZ / dz), 0, nz - 1);
+
+            if (
+              !this.outside[this.idx(targetIx, targetIy, targetIz)] &&
+              this.blockage[this.idx(midIx, midIy, midIz)] < 0.95 &&
+              this.blockage[this.idx(targetIx, targetIy, targetIz)] < 0.95
+            ) {
+              advT = this.sampleFieldTrilinear(this.temp, backX, backY, backZ);
+            }
           }
 
           let sumNbr = 0;
@@ -973,9 +987,22 @@ export class CoolingCFDSolver {
     const latentShare = clamp((this.currentHumidity - 44) * 0.0065, 0, 0.28);
     const sensibleFactor = 1.0 - latentShare;
 
+    let roomTempSum = 0;
+    let roomTempCnt = 0;
+    for (let i = 0; i < this.total; i++) {
+      if (!this.outside[i] && this.blockage[i] < 0.95) {
+        roomTempSum += this.tempNext[i];
+        roomTempCnt++;
+      }
+    }
+    const meanRoomT = roomTempCnt > 0 ? roomTempSum / roomTempCnt : Number(room.initialTemp) || 30.0;
+
     let stepPowerKW = 0;
     let stepCoolingW = 0;
     let dehumidifyTotalW = 0;
+    let unspentCoolingJoules = 0;
+    let activeTargetSum = 0;
+    let activeAcCount = 0;
 
     for (const ac of acs) {
       if (!ac.enabled) continue;
@@ -984,22 +1011,26 @@ export class CoolingCFDSolver {
       const ratedWatts = Number(ac.coolingWatts) || spec.coolingWatts;
       const ratedPowerKW = Number(ac.powerKW) || spec.powerKW;
       const targetT = Number(ac.targetTemp) || 24.0;
+      activeTargetSum += targetT;
+      activeAcCount++;
 
       const acY = clamp(Number(ac.y) ?? (room.height - spec.dimensions.h), 0, room.height - 0.1);
       const intakeY = clamp(acY + spec.dimensions.h * 0.85, 0.25, room.height - 0.12);
-      const intakeT = this.sampleFieldTrilinear(
+      const localIntakeT = this.sampleFieldTrilinear(
         this.tempNext,
         clamp(ac.x, 0.15, room.width - 0.15),
         intakeY,
         clamp(ac.z, 0.15, room.depth - 0.15)
       );
+      // 토출구 냉기가 인접 보셀에 번져 흡입 온도 센서가 조기 단속되는 현상 방지 (실내 귀환 공기 반영)
+      const intakeT = Math.max(localIntakeT, meanRoomT * 0.74 + localIntakeT * 0.26);
 
       const tempDiff = intakeT - targetT;
       let inverterRatio = 0.08;
       let activeCoolingW = 0;
 
       if (tempDiff > -0.4) {
-        inverterRatio = clamp((tempDiff + 0.6) / 3.2, 0.16, 1.0);
+        inverterRatio = clamp((tempDiff + 0.6) / 3.0, 0.18, 1.0);
         activeCoolingW = ratedWatts * fan.capacityFactor * inverterRatio;
       }
 
@@ -1015,12 +1046,13 @@ export class CoolingCFDSolver {
       if (activeCoolingW <= 0) continue;
 
       const sensibleWatts = activeCoolingW * sensibleFactor;
+      const totalSensibleJoules = sensibleWatts * dt;
       const nozzles = this.getAcNozzles(ac);
-      const targetCells = [];
+      const cellWeightMap = new Map();
 
       for (const nzPt of nozzles) {
-        for (let step = 0; step < 3; step++) {
-          const dist = step * Math.min(dx, dz) * 0.85;
+        for (let step = 0; step < 9; step++) {
+          const dist = step * Math.min(dx, dz) * 0.78;
           const px = nzPt.x + nzPt.dx * dist;
           const py = nzPt.y + nzPt.dy * dist;
           const pz = nzPt.z + nzPt.dz * dist;
@@ -1029,18 +1061,87 @@ export class CoolingCFDSolver {
           const iz = Math.floor(pz / dz);
           if (ix < 0 || ix >= nx || iy < 0 || iy >= ny || iz < 0 || iz >= nz) break;
           const id = this.idx(ix, iy, iz);
-          if (this.blockage[id] >= 0.95) break;
-          targetCells.push({ id, w: step === 0 ? 1.0 : step === 1 ? 0.65 : 0.35 });
+          if (this.blockage[id] >= 0.95 || this.outside[id]) break;
+
+          const coreW = Math.max(0.16, 1.0 - step * 0.1);
+          cellWeightMap.set(id, (cellWeightMap.get(id) || 0) + coreW);
+
+          if (step >= 2) {
+            const sideW = coreW * 0.35;
+            if (ix > 0) {
+              const sid = id - 1;
+              if (!this.outside[sid] && this.blockage[sid] < 0.92) {
+                cellWeightMap.set(sid, (cellWeightMap.get(sid) || 0) + sideW);
+              }
+            }
+            if (ix < nx - 1) {
+              const sid = id + 1;
+              if (!this.outside[sid] && this.blockage[sid] < 0.92) {
+                cellWeightMap.set(sid, (cellWeightMap.get(sid) || 0) + sideW);
+              }
+            }
+            if (iz > 0) {
+              const sid = id - nx;
+              if (!this.outside[sid] && this.blockage[sid] < 0.92) {
+                cellWeightMap.set(sid, (cellWeightMap.get(sid) || 0) + sideW);
+              }
+            }
+            if (iz < nz - 1) {
+              const sid = id + nx;
+              if (!this.outside[sid] && this.blockage[sid] < 0.92) {
+                cellWeightMap.set(sid, (cellWeightMap.get(sid) || 0) + sideW);
+              }
+            }
+          }
         }
       }
 
-      if (targetCells.length > 0) {
-        const sumW = targetCells.reduce((acc, c) => acc + c.w, 0);
+      let absorbedJoules = 0;
+      if (cellWeightMap.size > 0) {
+        let sumW = 0;
+        for (const w of cellWeightMap.values()) sumW += w;
         const minSupplyTemp = Math.max(13.5, targetT - 7.5);
-        for (const c of targetCells) {
-          const shareWatts = sensibleWatts * (c.w / sumW);
-          const drop = (shareWatts * dt) / cellHeatCap;
-          this.tempNext[c.id] = Math.max(minSupplyTemp, this.tempNext[c.id] - drop);
+        for (const [cid, cw] of cellWeightMap.entries()) {
+          const prevT = this.tempNext[cid];
+          const shareJoules = totalSensibleJoules * (cw / sumW);
+          const nextT = Math.max(minSupplyTemp, prevT - shareJoules / cellHeatCap);
+          this.tempNext[cid] = nextT;
+          absorbedJoules += Math.max(0, prevT - nextT) * cellHeatCap;
+        }
+      }
+
+      unspentCoolingJoules += Math.max(0, totalSensibleJoules - absorbedJoules);
+    }
+
+    // 코어 노즐 주변에서 포화되고 남은 순환 냉방 에너지를 실제 바람(spd > 0.04m/s)이 닿는 구역에만 비례 분배
+    // (칸막이로 막혀 바람이 0인 사각지대는 대류 냉방이 차단되어 실제처럼 더운 구역으로 남음)
+    if (unspentCoolingJoules > 1.0 && activeAcCount > 0) {
+      const meanTarget = activeTargetSum / activeAcCount;
+      const mixFloorT = Math.max(15.5, meanTarget - 1.0);
+      let totalFlowWeight = 0;
+
+      for (let i = 0; i < this.total; i++) {
+        if (this.outside[i] || this.blockage[i] >= 0.95) continue;
+        const excess = this.tempNext[i] - mixFloorT;
+        if (excess <= 0) continue;
+        const spd = Math.hypot(this.u[i], this.v[i], this.w[i]);
+        if (spd <= 0.04) continue;
+        totalFlowWeight += Math.min(3.2, (spd - 0.04) * 2.2) * excess;
+      }
+
+      if (totalFlowWeight > 1e-5) {
+        const invTotalW = 1.0 / totalFlowWeight;
+        const maxMixDrop = 0.35 * dt;
+        for (let i = 0; i < this.total; i++) {
+          if (this.outside[i] || this.blockage[i] >= 0.95) continue;
+          const excess = this.tempNext[i] - mixFloorT;
+          if (excess <= 0) continue;
+          const spd = Math.hypot(this.u[i], this.v[i], this.w[i]);
+          if (spd <= 0.04) continue;
+          const w = Math.min(3.2, (spd - 0.04) * 2.2) * excess;
+          const cellJoules = unspentCoolingJoules * (w * invTotalW);
+          const drop = Math.min(excess, maxMixDrop, cellJoules / cellHeatCap);
+          this.tempNext[i] -= drop;
         }
       }
     }
@@ -1066,6 +1167,50 @@ export class CoolingCFDSolver {
     return { powerKW: stepPowerKW, coolingWatts: stepCoolingW };
   }
 
+  /**
+   * 기다리지 않고 N초(예: 600초 = 10분) 후 냉방 결과를 즉시 시뮬레이션
+   */
+  fastForward(seconds, acs, partitions, obstacles, envElements = []) {
+    if (!this.room || !this.temp) return;
+    if (this._geometryDirty) {
+      this.voxelizeScene(partitions, obstacles, envElements);
+    }
+
+    for (let k = 0; k < 16; k++) {
+      this._updateVelocityField(0.06, acs, envElements);
+    }
+
+    const dt = 3.5;
+    const steps = clamp(Math.round(seconds / dt), 1, 600);
+    let lastPower = 0;
+    let lastCooling = 0;
+
+    for (let s = 0; s < steps; s++) {
+      if (s % 22 === 0) {
+        this._updateVelocityField(0.06, acs, envElements);
+      }
+      this.simTimeSec += dt;
+      const res = this._stepTemperatureAndHumidity(dt, acs, envElements);
+      lastPower = res.powerKW;
+      lastCooling = res.coolingWatts;
+      this.cumulativeKWh += (res.powerKW * dt) / 3600;
+
+      if (this.simTimeSec - this._lastHistoryTime >= 20.0 || s === steps - 1) {
+        const snap = this.computeMetrics(acs, obstacles, envElements);
+        this.history.push({
+          t: this.simTimeSec,
+          avgTemp: snap.avgTemp,
+          comfortTemp: snap.comfortTemp,
+        });
+        if (this.history.length > 180) this.history.shift();
+        this._lastHistoryTime = this.simTimeSec;
+      }
+    }
+
+    this.currentPowerKW = lastPower;
+    this.currentCoolingWatts = lastCooling;
+  }
+
   computeMetrics(acs, obstacles, envElements = []) {
     if (!this.room || !this.temp) {
       return {
@@ -1075,17 +1220,26 @@ export class CoolingCFDSolver {
         humidity: 60,
         minTemp: 31,
         maxTemp: 31,
+        comfortMin: 31,
+        comfortMax: 31,
         uniformity: 100,
         deadZoneRatio: 0,
+        stagnantRatio: 0,
         cooledRatio: 0,
         recommendedWatts: 0,
         installedWatts: 0,
         capacityStatus: 'empty',
         occupantReadings: [],
+        zoneReadings: [],
+        plainAdvice: {
+          tone: 'warn',
+          title: '공간 준비 중',
+          detail: '에어컨을 배치하고 냉방 시작을 눌러 보세요.',
+        },
       };
     }
 
-    const { nx, ny, nz, dy, room } = this;
+    const { nx, ny, nz, dx, dy, dz, room } = this;
     const activeAcs = acs.filter((a) => a.enabled);
     const avgTarget =
       activeAcs.length > 0
@@ -1100,6 +1254,8 @@ export class CoolingCFDSolver {
     let cntCeiling = 0;
     let minT = 99;
     let maxT = -99;
+    let comfortMin = 99;
+    let comfortMax = -99;
     let hotCount = 0;
     let cooledCount = 0;
 
@@ -1120,8 +1276,10 @@ export class CoolingCFDSolver {
           if (inComfortBand) {
             sumComfort += t;
             cntComfort++;
+            if (t < comfortMin) comfortMin = t;
+            if (t > comfortMax) comfortMax = t;
             if (t > avgTarget + 2.6) hotCount++;
-            if (t <= avgTarget + 1.0) cooledCount++;
+            if (t <= avgTarget + 1.2) cooledCount++;
           }
           if (inCeilingBand) {
             sumCeiling += t;
@@ -1138,8 +1296,13 @@ export class CoolingCFDSolver {
       minT = avgTemp;
       maxT = avgTemp;
     }
+    if (cntComfort === 0) {
+      comfortMin = comfortTemp;
+      comfortMax = comfortTemp;
+    }
 
     let varSum = 0;
+    let stagnantCount = 0;
     if (cntComfort > 0) {
       for (let iy = 0; iy < ny; iy++) {
         const y = (iy + 0.5) * dy;
@@ -1148,8 +1311,13 @@ export class CoolingCFDSolver {
           for (let ix = 0; ix < nx; ix++) {
             const id = this.idx(ix, iy, iz);
             if (this.outside[id] || this.blockage[id] >= 0.99) continue;
-            const d = this.temp[id] - comfortTemp;
+            const t = this.temp[id];
+            const d = t - comfortTemp;
             varSum += d * d;
+            // 평균보다 1.5°C 이상 더 뜨겁고 희망온도보다 1.8°C 이상 높은 실제 막힌 사각지대
+            if (t > comfortTemp + 1.5 && t > avgTarget + 1.8) {
+              stagnantCount++;
+            }
           }
         }
       }
@@ -1157,10 +1325,63 @@ export class CoolingCFDSolver {
     const stdDev = cntComfort > 0 ? Math.sqrt(varSum / cntComfort) : 0;
     const uniformity = clamp(Math.round(100 - stdDev * 16), 35, 100);
     const deadZoneRatio = cntComfort > 0 ? Math.round((hotCount / cntComfort) * 100) : 0;
+    const stagnantRatio = cntComfort > 0 ? Math.round((stagnantCount / cntComfort) * 100) : 0;
     const cooledRatio = cntComfort > 0 ? Math.round((cooledCount / cntComfort) * 100) : 0;
 
-    // 권장 냉방 용량: 면적 × 층고 체적 보정 × 단열 × 지붕 보정 + 가전/재실자 발열 + 배치된 환경 요소 열부하 + 습도/환기 보정
+    // 3D 바닥에 직관적으로 숫자를 띄우기 위한 구역별 온도 샘플링 (3×2 또는 3×3 격자)
+    const cols = room.width >= 5.0 ? 3 : 2;
+    const rows = room.depth >= 5.6 ? 3 : 2;
+    const colNames = cols === 3 ? ['좌측', '중앙', '우측'] : ['좌측', '우측'];
+    const rowNames = rows === 3 ? ['후면', '중간', '전면'] : ['안쪽', '앞쪽'];
+    const sampleIy = clamp(Math.floor(1.05 / dy), 1, ny - 2);
+    const zoneReadings = [];
+
+    for (let rz = 0; rz < rows; rz++) {
+      for (let cx = 0; cx < cols; cx++) {
+        const zx = ((cx + 0.5) / cols) * room.width;
+        const zz = ((rz + 0.5) / rows) * room.depth;
+        if (isPointOutsideRoom(room, zx, zz)) continue;
+
+        const baseIx = clamp(Math.floor(zx / dx), 0, nx - 1);
+        const baseIz = clamp(Math.floor(zz / dz), 0, nz - 1);
+        let zSum = 0;
+        let zSpd = 0;
+        let zCnt = 0;
+
+        for (let oz = -1; oz <= 1; oz++) {
+          for (let ox = -1; ox <= 1; ox++) {
+            const tix = clamp(baseIx + ox, 0, nx - 1);
+            const tiz = clamp(baseIz + oz, 0, nz - 1);
+            const tid = this.idx(tix, sampleIy, tiz);
+            if (!this.outside[tid] && this.blockage[tid] < 0.95) {
+              zSum += this.temp[tid];
+              zSpd += Math.hypot(this.u[tid], this.v[tid], this.w[tid]);
+              zCnt++;
+            }
+          }
+        }
+
+        if (zCnt > 0) {
+          const zTemp = zSum / zCnt;
+          let status = 'ok';
+          if (zTemp <= avgTarget + 1.3) status = 'cool';
+          else if (zTemp > comfortTemp + 1.4 && zTemp > avgTarget + 1.8) status = 'hot';
+          zoneReadings.push({
+            id: `zone-${cx}-${rz}`,
+            label: `${colNames[cx]} ${rowNames[rz]}`,
+            x: zx,
+            z: zz,
+            temp: zTemp,
+            speed: zSpd / zCnt,
+            status,
+          });
+        }
+      }
+    }
+
+    // 권장 냉방 용량 계산
     const floorArea = computeRoomFloorArea(room);
+    const pyeong = (floorArea / 3.3058).toFixed(1);
     const heightFactor = Math.max(0.92, Math.pow(room.height / 2.45, 0.88));
     const insMap = { high: 105, normal: 132, poor: 168, curtainwall: 205 };
     const insFactor = insMap[room.insulation] || 132;
@@ -1188,7 +1409,6 @@ export class CoolingCFDSolver {
     else if (installedWatts < recommendedWatts * 0.82) capacityStatus = 'under';
     else if (installedWatts > recommendedWatts * 1.48) capacityStatus = 'over';
 
-    // 습도 보정 체감온도 (고습도일수록 체감 온도 상승)
     const humidityPenalty = (this.currentHumidity - 50) * 0.035;
 
     const occupantReadings = obstacles
@@ -1206,6 +1426,61 @@ export class CoolingCFDSolver {
         };
       });
 
+    // 초보자 눈높이의 쉬운 한글 진단 및 행동 가이드 생성
+    let plainAdvice;
+    const hottestZone =
+      zoneReadings.length > 0
+        ? [...zoneReadings].sort((a, b) => b.temp - a.temp)[0]
+        : null;
+    const coolestZone =
+      zoneReadings.length > 0
+        ? [...zoneReadings].sort((a, b) => a.temp - b.temp)[0]
+        : null;
+
+    if (activeAcs.length === 0) {
+      plainAdvice = {
+        tone: 'warn',
+        title: '켜져 있는 에어컨이 없습니다',
+        detail: `'✨ 맞춤 에어컨 자동 배치' 버튼을 누르면 ${pyeong}평 공간에 알맞은 상용 모델을 골라 바로 놓아 드립니다.`,
+      };
+    } else if (capacityStatus === 'under') {
+      const needPyeong = Math.max(6, Math.round(recommendedWatts / 400));
+      plainAdvice = {
+        tone: 'warn',
+        title: `방 크기(${pyeong}평)에 비해 에어컨 용량이 부족합니다`,
+        detail: `최소 ${needPyeong}평형급 이상 모델로 교체하거나, 덜 시원한 구역에 6평형 보조 벽걸이를 한 대 더 추가해 보세요.`,
+      };
+    } else if (this.simTimeSec < 45 && comfortTemp > avgTarget + 3.0) {
+      plainAdvice = {
+        tone: 'tip',
+        title: '방 안으로 찬 바람이 퍼지기 시작했습니다',
+        detail: `기다리지 않고 결과를 바로 확인하려면 상단의 '⚡ 10분 후 결과' 버튼을 눌러 보세요.`,
+      };
+    } else if (
+      hottestZone &&
+      coolestZone &&
+      hottestZone.temp - coolestZone.temp >= 2.8 &&
+      hottestZone.temp > avgTarget + 1.8
+    ) {
+      plainAdvice = {
+        tone: 'warn',
+        title: `${hottestZone.label} 구역(${hottestZone.temp.toFixed(1)}°C)에 바람이 덜 닿습니다`,
+        detail: `시원한 곳(${coolestZone.temp.toFixed(1)}°C)과 온도 차가 큽니다. 에어컨의 파란 '🎯 바람 과녁'을 ${hottestZone.label} 쪽으로 끌어당기거나 칸막이 위치를 조정해 보세요.`,
+      };
+    } else if (comfortTemp <= avgTarget + 1.3) {
+      plainAdvice = {
+        tone: 'good',
+        title: `방 전체가 시원하고 고르게 냉방되었습니다 (${comfortTemp.toFixed(1)}°C)`,
+        detail: `현재 에어컨 배치와 풍향이 이 공간 구조에 잘 맞습니다.`,
+      };
+    } else {
+      plainAdvice = {
+        tone: 'tip',
+        title: `희망 온도(${avgTarget.toFixed(0)}°C)를 향해 순조롭게 식는 중입니다`,
+        detail: `'⚡ 10분 후 결과'를 누르면 충분히 냉방된 뒤의 최종 온도 분포를 바로 볼 수 있습니다.`,
+      };
+    }
+
     return {
       avgTemp,
       comfortTemp,
@@ -1213,14 +1488,21 @@ export class CoolingCFDSolver {
       humidity: this.currentHumidity,
       minTemp: minT,
       maxTemp: maxT,
+      comfortMin,
+      comfortMax,
       uniformity,
       deadZoneRatio,
+      stagnantRatio,
       cooledRatio,
       avgTarget,
       recommendedWatts,
       installedWatts,
       capacityStatus,
       occupantReadings,
+      zoneReadings,
+      hottestZone,
+      coolestZone,
+      plainAdvice,
     };
   }
 }

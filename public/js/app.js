@@ -1,4 +1,5 @@
 import {
+  ROOM_PYEONG_PRESETS,
   CEILING_HEIGHT_PRESETS,
   AC_BRANDS,
   AC_CATALOG,
@@ -34,6 +35,14 @@ function formatClock(sec) {
   return `${mm}:${ss}`;
 }
 
+const FAN_SHORT_LABELS = {
+  turbo: '터보풍',
+  high: '강풍',
+  low: '약풍',
+  auto: '자동풍',
+  windfree: '무풍',
+};
+
 const state = {
   templateKey: 'apt-living-kitchen',
   room: null,
@@ -52,13 +61,125 @@ const state = {
   modalSize: 'all',
   modalSearch: '',
   modalReplaceAcId: null,
-  hudCollapsed: false,
+  advHudOpen: false,
+  drawWallActive: false,
 };
+
+const MAX_HISTORY = 35;
+const undoStack = [];
+const redoStack = [];
+let isBooting = true;
+
+function captureSnapshot() {
+  return {
+    room: structuredClone(state.room),
+    acs: structuredClone(state.acs),
+    envElements: structuredClone(state.envElements),
+    partitions: structuredClone(state.partitions),
+    obstacles: structuredClone(state.obstacles),
+    selection: state.selection ? structuredClone(state.selection) : null,
+  };
+}
+
+function updateUndoRedoButtons() {
+  const uBtn = document.getElementById('btn-undo');
+  const rBtn = document.getElementById('btn-redo');
+  if (uBtn) uBtn.disabled = undoStack.length === 0;
+  if (rBtn) rBtn.disabled = redoStack.length === 0;
+}
+
+function pushUndoSnapshot() {
+  if (isBooting || !state.room) return;
+  undoStack.push(captureSnapshot());
+  if (undoStack.length > MAX_HISTORY) undoStack.shift();
+  redoStack.length = 0;
+  updateUndoRedoButtons();
+}
+
+function applySnapshotState(snap) {
+  const prevRoomKey = state.room
+    ? `${state.room.width}:${state.room.depth}:${state.room.height}:${state.room.shape}:${state.room.cutWidth}:${state.room.cutDepth}`
+    : '';
+  state.room = structuredClone(snap.room);
+  state.acs = structuredClone(snap.acs);
+  state.envElements = structuredClone(snap.envElements);
+  state.partitions = structuredClone(snap.partitions);
+  state.obstacles = structuredClone(snap.obstacles);
+  state.selection = snap.selection ? structuredClone(snap.selection) : null;
+
+  const nextRoomKey = `${state.room.width}:${state.room.depth}:${state.room.height}:${state.room.shape}:${state.room.cutWidth}:${state.room.cutDepth}`;
+  syncRoomFormFromState();
+  if (prevRoomKey !== nextRoomKey) {
+    solver.configureRoom(state.room);
+  } else {
+    Object.assign(solver.room, state.room);
+  }
+  solver.voxelizeScene(state.partitions, state.obstacles, state.envElements);
+  scene3d.syncScene(state);
+  scene3d.setSelection(state.selection);
+  renderInspector(true);
+  renderHierarchyList();
+  updateSelectionQuickBar();
+  updateEmptyAcCallout();
+  updateAnalyticsUI();
+  updateUndoRedoButtons();
+}
+
+function performUndo() {
+  if (undoStack.length === 0) return;
+  redoStack.push(captureSnapshot());
+  const snap = undoStack.pop();
+  applySnapshotState(snap);
+}
+
+function performRedo() {
+  if (redoStack.length === 0) return;
+  undoStack.push(captureSnapshot());
+  const snap = redoStack.pop();
+  applySnapshotState(snap);
+}
 
 const solver = new CoolingCFDSolver();
 const canvasMount = document.getElementById('canvas-mount');
 
 let renderedInspectorKey = '';
+
+function updateHoverTooltip(info) {
+  const tip = document.getElementById('hover-temp-tooltip');
+  if (!tip) return;
+  if (!info || !info.active) {
+    tip.style.display = 'none';
+    return;
+  }
+
+  const [r, g, b] = temperatureToRGB(info.temp);
+  let feelWord = '적당함';
+  if (info.temp <= 21.5) feelWord = '매우 시원';
+  else if (info.temp <= 25.0) feelWord = '시원·쾌적';
+  else if (info.temp <= 27.5) feelWord = '보통';
+  else if (info.temp <= 29.5) feelWord = '다소 더움';
+  else feelWord = '더움';
+
+  let windWord = '바람 거의 없음';
+  if (info.speed >= 0.95) windWord = '찬 바람 강함';
+  else if (info.speed >= 0.32) windWord = '바람 솔솔 불어옴';
+  else if (info.speed >= 0.1) windWord = '미세한 공기 흐름';
+
+  const dot = document.getElementById('hover-temp-dot');
+  const txt = document.getElementById('hover-temp-text');
+  const sub = document.getElementById('hover-wind-text');
+
+  dot.style.backgroundColor = `rgb(${r}, ${g}, ${b})`;
+  txt.textContent = `${info.temp.toFixed(1)}°C · ${feelWord}`;
+  sub.textContent = `${windWord} (${info.speed.toFixed(2)}m/s)`;
+
+  tip.style.display = 'flex';
+  const maxX = window.innerWidth - 185;
+  const maxY = window.innerHeight - 64;
+  const left = clamp(info.clientX + 16, 8, Math.max(10, maxX));
+  const top = clamp(info.clientY + 16, 56, Math.max(60, maxY));
+  tip.style.transform = `translate(${left}px, ${top}px)`;
+}
 
 const scene3d = new RoomCoolingScene3D(canvasMount, solver, {
   onSelect(sel) {
@@ -67,6 +188,9 @@ const scene3d = new RoomCoolingScene3D(canvasMount, solver, {
     renderHierarchyList();
     updateSelectionQuickBar();
   },
+  onDragStart() {
+    pushUndoSnapshot();
+  },
   onItemMoved(sel, patch) {
     const target = findEntity(sel);
     if (!target) return;
@@ -74,6 +198,47 @@ const scene3d = new RoomCoolingScene3D(canvasMount, solver, {
     solver.markGeometryDirty();
     syncInspectorCoordsInPlace(target);
     renderHierarchyList();
+    updateSelectionQuickBar();
+  },
+  onHoverTemp(info) {
+    updateHoverTooltip(info);
+  },
+  onPartitionDrawn({ presetId, x, z, w, rotation }) {
+    pushUndoSnapshot();
+    const preset =
+      PARTITION_PRESETS.find((p) => p.presetId === presetId) || PARTITION_PRESETS[0];
+    const r = state.room;
+    const h =
+      preset.presetId === 'drywall-full'
+        ? r.height
+        : Math.min(preset.h, r.height - (preset.y || 0));
+
+    const newPart = {
+      id: uid('part'),
+      presetId: preset.presetId,
+      name: `${preset.name} ${state.partitions.length + 1}`,
+      material: preset.material,
+      w: Number(clamp(w, 0.35, 20).toFixed(2)),
+      h: Number(h.toFixed(2)),
+      t: preset.t,
+      x: Number(x.toFixed(2)),
+      y: preset.y || 0,
+      z: Number(z.toFixed(2)),
+      rotation,
+      permeability: preset.permeability,
+      color: preset.color,
+    };
+
+    state.partitions.push(newPart);
+    state.selection = { type: 'partition', id: newPart.id };
+    setDrawWallMode(false);
+    solver.markGeometryDirty();
+    scene3d.syncScene(state);
+    scene3d.setSelection(state.selection);
+    renderInspector(true);
+    renderHierarchyList();
+    updateSelectionQuickBar();
+    updateAnalyticsUI();
   },
   onProbeSample(sample) {
     const pill = document.getElementById('probe-readout-pill');
@@ -85,6 +250,37 @@ const scene3d = new RoomCoolingScene3D(canvasMount, solver, {
     pill.textContent = `위치 (${sample.x.toFixed(1)}, ${sample.z.toFixed(1)})m · ${sample.temp.toFixed(1)}°C · 풍속 ${sample.speed.toFixed(2)}m/s`;
   },
 });
+
+function setDrawWallMode(active) {
+  state.drawWallActive = Boolean(active);
+  const presetSelect = document.getElementById('select-draw-wall-preset');
+  const presetId = presetSelect ? presetSelect.value : 'drywall-divider';
+  scene3d.setDrawPartitionMode(state.drawWallActive ? presetId : null);
+
+  const hudBtn = document.getElementById('btn-hud-draw-wall');
+  const panelBtn = document.getElementById('btn-draw-partition-panel');
+  const banner = document.getElementById('draw-mode-banner');
+  const probeBtn = document.getElementById('btn-vis-probe');
+
+  if (hudBtn) hudBtn.classList.toggle('active', state.drawWallActive);
+  if (panelBtn) {
+    panelBtn.textContent = state.drawWallActive
+      ? '그리기 모드 켜짐 (클릭 시 해제)'
+      : '✏️ 바닥에 칸막이 그리기';
+  }
+  if (banner) banner.style.display = state.drawWallActive ? 'flex' : 'none';
+  if (state.drawWallActive && probeBtn) {
+    probeBtn.classList.remove('active');
+    document.getElementById('probe-readout-pill').style.display = 'none';
+  }
+  updateEmptyAcCallout();
+}
+
+function updateEmptyAcCallout() {
+  const box = document.getElementById('empty-ac-callout');
+  if (!box) return;
+  box.style.display = !state.drawWallActive && state.acs.length === 0 ? 'flex' : 'none';
+}
 
 function findEntity(sel) {
   if (!sel) return null;
@@ -123,6 +319,11 @@ function initStaticDropdownsAndCatalogs() {
       `<button type="button" class="filter-chip ${b.id === 'all' ? 'active' : ''}" data-mbrand="${b.id}">${b.label}</button>`
   ).join('');
 
+  document.getElementById('pyeong-preset-chips').innerHTML = ROOM_PYEONG_PRESETS.map(
+    (p) =>
+      `<button type="button" class="preset-chip" data-pyeong="${p.pyeong}" data-pw="${p.width}" data-pd="${p.depth}">${p.label}</button>`
+  ).join('');
+
   document.getElementById('ceiling-preset-chips').innerHTML = CEILING_HEIGHT_PRESETS.map(
     (p) =>
       `<button type="button" class="preset-chip" data-ceil-h="${p.height}">${p.label}</button>`
@@ -151,6 +352,9 @@ function initStaticDropdownsAndCatalogs() {
 }
 
 function loadTemplate(key) {
+  if (!isBooting && state.room) {
+    pushUndoSnapshot();
+  }
   const tpl = ROOM_TEMPLATES[key] || ROOM_TEMPLATES['apt-living-kitchen'];
   state.templateKey = key;
   state.room = {
@@ -164,6 +368,8 @@ function loadTemplate(key) {
   state.partitions = structuredClone(tpl.partitions || []);
   state.obstacles = structuredClone(tpl.obstacles || []);
   state.selection = state.acs.length > 0 ? { type: 'ac', id: state.acs[0].id } : null;
+
+  setDrawWallMode(false);
 
   document.querySelectorAll('.template-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.template === key);
@@ -180,6 +386,7 @@ function loadTemplate(key) {
   renderInspector(true);
   renderHierarchyList();
   updateSelectionQuickBar();
+  updateEmptyAcCallout();
   updateAnalyticsUI();
 }
 
@@ -232,6 +439,21 @@ function updateRoomHeaderLabels() {
   document.getElementById('label-height-val').textContent = `${r.height.toFixed(2)} m`;
 
   document.getElementById('room-summary-badge').textContent = `${r.width.toFixed(1)} × ${r.depth.toFixed(1)} × 층고 ${r.height.toFixed(2)}m · ${areaM2.toFixed(1)}m² (${pyeong.toFixed(1)}평)`;
+
+  const panelHint = document.getElementById('panel-room-area-hint');
+  if (panelHint) {
+    panelHint.textContent = `현재 ${pyeong.toFixed(1)}평 (${areaM2.toFixed(1)}m²)`;
+  }
+
+  document.querySelectorAll('#pyeong-preset-chips .preset-chip').forEach((chip) => {
+    const targetPy = Number(chip.dataset.pyeong);
+    chip.classList.toggle('active', r.shape === 'rect' && Math.abs(pyeong - targetPy) < 1.1);
+  });
+
+  document.querySelectorAll('#ceiling-preset-chips .preset-chip').forEach((chip) => {
+    const targetH = Number(chip.dataset.ceilH);
+    chip.classList.toggle('active', Math.abs(r.height - targetH) < 0.04);
+  });
 }
 
 /* ===================== 상용 에어컨 카탈로그 & 검색 모달 ===================== */
@@ -388,6 +610,7 @@ function renderModalAcGrid() {
 function swapPlacedAcModel(acId, newModelId) {
   const ac = state.acs.find((a) => a.id === acId);
   if (!ac) return;
+  pushUndoSnapshot();
   const prevSpec = getAcSpec(ac.modelId);
   const nextSpec = getAcSpec(newModelId);
   const r = state.room;
@@ -508,7 +731,8 @@ function renderObstacleCatalog() {
   ).join('');
 }
 
-function addAirConditioner(modelId) {
+function addAirConditioner(modelId, customPos = null, recordUndo = true) {
+  if (recordUndo) pushUndoSnapshot();
   const spec = getAcSpec(modelId);
   const r = state.room;
   const idxOffset = (state.acs.length % 4) * 0.85;
@@ -533,9 +757,9 @@ function addAirConditioner(modelId) {
     x = clamp(0.65 + idxOffset, 0.45, r.width - 0.5);
     z = clamp(r.depth - 0.65, 0.45, r.depth - 0.45);
     y = 0;
-    rotation = 155;
+    rotation = Math.round((Math.atan2(r.width * 0.5 - x, r.depth * 0.45 - z) * 180) / Math.PI);
   } else if (spec.mountType === 'ceiling' || spec.mountType === 'ceiling-suspended') {
-    x = clamp(r.width * 0.46 + ((state.acs.length % 3) - 1) * 1.1, 0.8, r.width - 0.8);
+    x = clamp(r.width * 0.48 + ((state.acs.length % 3) - 1) * 1.0, 0.8, r.width - 0.8);
     z = clamp(r.depth * 0.52, 0.8, r.depth - 0.8);
     if (isPointOutsideRoom(r, x, z)) {
       z = clamp(r.depth * 0.72, 0.8, r.depth - 0.8);
@@ -543,6 +767,13 @@ function addAirConditioner(modelId) {
     const drop = spec.mountType === 'ceiling-suspended' ? Math.min(0.65, r.height * 0.2) : 0;
     y = Number(Math.max(1.2, r.height - spec.dimensions.h - drop).toFixed(2));
     rotation = 0;
+  }
+
+  if (customPos) {
+    if (customPos.x !== undefined) x = customPos.x;
+    if (customPos.y !== undefined) y = customPos.y;
+    if (customPos.z !== undefined) z = customPos.z;
+    if (customPos.rotation !== undefined) rotation = customPos.rotation;
   }
 
   const newAc = {
@@ -573,10 +804,132 @@ function addAirConditioner(modelId) {
   renderInspector(true);
   renderHierarchyList();
   updateSelectionQuickBar();
+  updateEmptyAcCallout();
+  updateAnalyticsUI();
   closeMobileSheets();
+  return newAc;
+}
+
+/**
+ * 현재 방 크기·천장 높이·열부하·더운 사각지대를 분석해 최적의 시판 상용 에어컨을 원클릭 배치
+ */
+function autoRecommendAndPlaceAc(recordUndo = true) {
+  if (recordUndo) pushUndoSnapshot();
+  const r = state.room;
+  const areaM2 = computeRoomFloorArea(r);
+  const m = solver.computeMetrics(state.acs, state.obstacles, state.envElements);
+
+  // 꺼져 있는 기존 에어컨이 있다면 먼저 켜주기
+  if (state.acs.length > 0 && state.acs.every((a) => !a.enabled)) {
+    state.acs.forEach((a) => {
+      a.enabled = true;
+    });
+  }
+
+  const activeWatts = state.acs
+    .filter((a) => a.enabled)
+    .reduce((s, a) => s + (Number(a.coolingWatts) || getAcSpec(a.modelId).coolingWatts), 0);
+  const deficitW = Math.max(0, (m.recommendedWatts || 4500) - activeWatts);
+
+  // 1) 이미 메인 에어컨이 있는데 사각지대 또는 소폭 용량 보강이 필요한 경우 -> 가장 더운 구역 근처 벽에 보조 벽걸이 배치
+  if (state.acs.length > 0 && deficitW < 3400) {
+    const targetZone = m.hottestZone || { x: r.width * 0.72, z: r.depth * 0.35 };
+    const needSubW = clamp(deficitW || 2400, 2200, 4400);
+    const wallCandidates = AC_CATALOG.filter((c) => c.mountType === 'wall' && !c.isCustom);
+    wallCandidates.sort(
+      (a, b) => Math.abs(a.coolingWatts - needSubW) - Math.abs(b.coolingWatts - needSubW)
+    );
+    const chosen = wallCandidates[0] || AC_CATALOG[0];
+    const off = Number((chosen.dimensions.d * 0.5 + 0.03).toFixed(2));
+
+    // 더운 구역에서 가장 가까운 외벽 선택
+    const dists = [
+      { side: 'north', d: targetZone.z, x: clamp(targetZone.x, 0.7, r.width - 0.7), z: off, rot: 0 },
+      { side: 'south', d: r.depth - targetZone.z, x: clamp(targetZone.x, 0.7, r.width - 0.7), z: r.depth - off, rot: 180 },
+      { side: 'west', d: targetZone.x, x: off, z: clamp(targetZone.z, 0.7, r.depth - 0.7), rot: 90 },
+      { side: 'east', d: r.width - targetZone.x, x: r.width - off, z: clamp(targetZone.z, 0.7, r.depth - 0.7), rot: -90 },
+    ].filter((cand) => !isPointOutsideRoom(r, cand.x, cand.z));
+
+    dists.sort((a, b) => a.d - b.d);
+    const wallSpot = dists[0] || { x: r.width * 0.5, z: off, rot: 0 };
+    return addAirConditioner(
+      chosen.modelId,
+      { x: wallSpot.x, z: wallSpot.z, rotation: wallSpot.rot },
+      false
+    );
+  }
+
+  // 2) 빈 방이거나 주력 냉방기가 필요한 경우 -> 공간 층고·평형에 맞는 대표 상용 모델 선택
+  const targetW = Math.max(2200, deficitW || m.recommendedWatts || 5000);
+  let preferredPredicate;
+  if (r.height >= 3.8) {
+    preferredPredicate = (c) =>
+      c.mountType === 'ceiling-suspended' ||
+      c.jetMode === 'ceiling-4way' ||
+      c.jetMode === 'ceiling-360';
+  } else if (areaM2 >= 56) {
+    preferredPredicate = (c) =>
+      c.jetMode === 'ceiling-4way' || c.jetMode === 'ceiling-360' || c.category === 'stand';
+  } else if (areaM2 >= 28) {
+    preferredPredicate = (c) => c.category === 'stand';
+  } else {
+    preferredPredicate = (c) => c.mountType === 'wall';
+  }
+
+  let pool = AC_CATALOG.filter((c) => !c.isCustom && preferredPredicate(c));
+  if (pool.length === 0) pool = AC_CATALOG;
+
+  // 권장 용량보다 약간 여유 있는(1.05배 근처) 실모델 우선 추천
+  const idealW = targetW * 1.06;
+  pool.sort((a, b) => Math.abs(a.coolingWatts - idealW) - Math.abs(b.coolingWatts - idealW));
+  const best = pool[0];
+
+  let customPos = null;
+  if (best.mountType === 'floor') {
+    const px = 0.65;
+    const pz = clamp(r.depth - 0.65, 0.5, r.depth - 0.45);
+    const aimX = r.width * 0.55;
+    const aimZ = r.depth * 0.38;
+    const rot = Math.round((Math.atan2(aimX - px, aimZ - pz) * 180) / Math.PI);
+    customPos = { x: px, z: pz, y: 0, rotation: rot };
+  } else if (best.mountType === 'wall') {
+    const maxBackX =
+      r.shape === 'l-shape' ? Math.max(1.2, r.width - r.cutWidth - 0.6) : r.width - 0.6;
+    customPos = {
+      x: clamp(r.width * 0.48, 0.6, maxBackX),
+      z: Number((best.dimensions.d * 0.5 + 0.03).toFixed(2)),
+      rotation: 0,
+    };
+  }
+
+  return addAirConditioner(best.modelId, customPos, false);
+}
+
+/**
+ * 기다리지 않고 10분(600초) 동안 냉방된 결과를 즉시 시뮬레이션 및 화면 갱신
+ */
+function runFastForward10Min() {
+  if (state.acs.length === 0) {
+    autoRecommendAndPlaceAc(true);
+  } else if (state.acs.every((a) => !a.enabled)) {
+    state.acs.forEach((a) => {
+      a.enabled = true;
+    });
+    scene3d.syncScene(state);
+    renderInspector(true);
+    renderHierarchyList();
+    updateSelectionQuickBar();
+  }
+
+  solver.fastForward(600, state.acs, state.partitions, state.obstacles, state.envElements);
+  scene3d.applyVisOptions();
+  scene3d._updateOccupantBadges();
+  scene3d._updateProbeReading();
+  updateAnalyticsUI();
 }
 
 function addEnvElement(envKind) {
+  pushUndoSnapshot();
   const spec =
     ENV_ELEMENT_CATALOG.find((e) => e.envKind === envKind) || ENV_ELEMENT_CATALOG[0];
   const r = state.room;
@@ -632,6 +985,7 @@ function addEnvElement(envKind) {
 }
 
 function addPartition(presetId) {
+  pushUndoSnapshot();
   const preset =
     PARTITION_PRESETS.find((p) => p.presetId === presetId) || PARTITION_PRESETS[0];
   const r = state.room;
@@ -676,6 +1030,7 @@ function addPartition(presetId) {
 }
 
 function addObstacle(kind) {
+  pushUndoSnapshot();
   const spec = OBSTACLE_CATALOG.find((o) => o.kind === kind) || OBSTACLE_CATALOG[0];
   const r = state.room;
   const stagger = ((state.obstacles.length % 5) - 2) * 0.45;
@@ -714,12 +1069,15 @@ function addObstacle(kind) {
   closeMobileSheets();
 }
 
-/* ===================== 플로팅 빠른 액션 바 & 배치 목록 ===================== */
+/* ===================== 플로팅 미니 리모컨 & 배치 목록 ===================== */
 
 function updateSelectionQuickBar() {
   const bar = document.getElementById('selection-quick-bar');
   const titleEl = document.getElementById('quick-sel-title');
-  const swapBtn = document.getElementById('quick-btn-swap-model');
+  const acControls = document.getElementById('quick-ac-controls');
+  const powerBtn = document.getElementById('quick-btn-power');
+  const tempVal = document.getElementById('quick-temp-val');
+  const fanBtn = document.getElementById('quick-btn-fan');
   const sel = state.selection;
   const entity = findEntity(sel);
 
@@ -731,11 +1089,15 @@ function updateSelectionQuickBar() {
   bar.style.display = 'flex';
   if (sel.type === 'ac') {
     const spec = getAcSpec(entity.modelId);
-    titleEl.textContent = `${spec.shortName} (${spec.sku || spec.modelId})`;
-    swapBtn.style.display = 'inline-flex';
+    titleEl.textContent = `${spec.shortName}`;
+    acControls.style.display = 'inline-flex';
+    powerBtn.textContent = entity.enabled ? '켜짐 ON' : '꺼짐 OFF';
+    powerBtn.className = entity.enabled ? 'btn btn-primary btn-sm' : 'btn btn-danger btn-sm';
+    tempVal.textContent = `${Number(entity.targetTemp).toFixed(1)}°`;
+    fanBtn.textContent = `바람: ${FAN_SHORT_LABELS[entity.fanMode] || '강풍'}`;
   } else {
     titleEl.textContent = entity.name || '선택 객체';
-    swapBtn.style.display = 'none';
+    acControls.style.display = 'none';
   }
 }
 
@@ -802,7 +1164,7 @@ function renderHierarchyList() {
   }
 
   if (rows.length === 0) {
-    container.innerHTML = `<div class="empty-inspector">배치된 요소가 없습니다. 상단 '+ 상용 에어컨 선택' 또는 좌측 탭에서 추가해 보세요.</div>`;
+    container.innerHTML = `<div class="empty-inspector">배치된 요소가 없습니다. 상단 '✨ 자동 추천' 또는 '+ 상용 에어컨 선택'을 눌러 시작해 보세요.</div>`;
   } else {
     container.innerHTML = rows.join('');
   }
@@ -835,11 +1197,19 @@ function syncInspectorCoordsInPlace(entity) {
   const iy = document.getElementById('insp-y');
   const irot = document.getElementById('insp-rotation');
   const irotRange = document.getElementById('insp-rotation-range');
+  const ipitch = document.getElementById('insp-ac-pitch');
+  const ipitchLbl = document.getElementById('insp-pitch-label');
   if (ix && document.activeElement !== ix) ix.value = entity.x;
   if (iz && document.activeElement !== iz) iz.value = entity.z;
   if (iy && document.activeElement !== iy) iy.value = entity.y;
   if (irot && document.activeElement !== irot) irot.value = entity.rotation;
   if (irotRange && document.activeElement !== irotRange) irotRange.value = entity.rotation;
+  if (ipitch && entity.vanePitch !== undefined && document.activeElement !== ipitch) {
+    ipitch.value = entity.vanePitch;
+  }
+  if (ipitchLbl && entity.vanePitch !== undefined) {
+    ipitchLbl.textContent = `${entity.vanePitch}°`;
+  }
 }
 
 function renderInspector(forceRebuild = false) {
@@ -1219,31 +1589,55 @@ function updateAnalyticsUI() {
 
   document.getElementById('sim-clock').textContent = formatClock(solver.simTimeSec);
   document.getElementById('metric-comfort-temp').textContent = `${m.comfortTemp.toFixed(1)}°C`;
-  document.getElementById('metric-comfort-delta').textContent = `초기 대비 ${delta >= 0 ? '+' : ''}${delta.toFixed(1)}°C`;
+  if (Math.abs(delta) < 0.05) {
+    document.getElementById('metric-comfort-delta').textContent = '시작 온도 그대로';
+  } else if (delta < 0) {
+    document.getElementById('metric-comfort-delta').textContent = `처음보다 ${Math.abs(delta).toFixed(1)}°C 시원해짐`;
+  } else {
+    document.getElementById('metric-comfort-delta').textContent = `처음보다 +${delta.toFixed(1)}°C 더워짐`;
+  }
 
-  document.getElementById('metric-humidity').textContent = `${Math.round(m.humidity)}%`;
-  document.getElementById('metric-ceiling-temp').textContent = `천장부 ${m.ceilingTemp.toFixed(1)}° · 최저 ${m.minTemp.toFixed(1)}°`;
+  document.getElementById('metric-humidity').textContent = `습도 ${Math.round(m.humidity)}%`;
+  document.getElementById('metric-ceiling-temp').textContent = `${m.comfortMin.toFixed(1)}° ~ ${m.comfortMax.toFixed(1)}°C`;
 
   document.getElementById('metric-uniformity').textContent = `${m.uniformity}%`;
-  document.getElementById('metric-deadzone').textContent = `미냉방 사각지대 ${m.deadZoneRatio}%`;
+  document.getElementById('metric-deadzone').textContent = `바람 덜 닿는 곳 ${m.stagnantRatio}%`;
 
   document.getElementById('metric-power-kw').textContent = `${solver.currentPowerKW.toFixed(2)} kW`;
   document.getElementById('metric-energy-kwh').textContent = `누적 ${solver.cumulativeKWh.toFixed(3)} kWh`;
+
+  // 쉬운 한줄 냉방 진단 카드 업데이트
+  const adviceCard = document.getElementById('plain-advice-card');
+  if (adviceCard && m.plainAdvice) {
+    adviceCard.className = `plain-advice-card ${m.plainAdvice.tone || 'tip'}`;
+    document.getElementById('plain-advice-title').textContent = `💡 ${m.plainAdvice.title}`;
+    document.getElementById('plain-advice-detail').textContent = m.plainAdvice.detail;
+
+    const ffBtn = document.getElementById('btn-advice-ff');
+    const autoBtn = document.getElementById('btn-advice-auto-ac');
+    const showFF =
+      state.acs.some((a) => a.enabled) &&
+      (solver.simTimeSec < 150 || m.comfortTemp > m.avgTarget + 1.4);
+    const showAuto =
+      m.capacityStatus === 'none' || m.capacityStatus === 'under' || m.stagnantRatio >= 18;
+    ffBtn.style.display = showFF ? 'inline-flex' : 'none';
+    autoBtn.style.display = showAuto ? 'inline-flex' : 'none';
+  }
 
   const banner = document.getElementById('capacity-assessment-banner');
   banner.className = 'capacity-banner';
   if (m.capacityStatus === 'none') {
     banner.classList.add('under');
-    banner.textContent = `가동 에어컨 없음 · 현재 공간 권장 냉방능력 약 ${m.recommendedWatts.toLocaleString()}W`;
+    banner.textContent = `켜진 에어컨 없음 · 이 방 권장 냉방용량 약 ${m.recommendedWatts.toLocaleString()}W`;
   } else if (m.capacityStatus === 'under') {
     banner.classList.add('under');
-    banner.textContent = `용량 부족 주의 · 권장 ${m.recommendedWatts.toLocaleString()}W 대비 현재 ${m.installedWatts.toLocaleString()}W`;
+    banner.textContent = `용량 부족 · 권장 ${m.recommendedWatts.toLocaleString()}W 대비 현재 ${m.installedWatts.toLocaleString()}W`;
   } else if (m.capacityStatus === 'over') {
     banner.classList.add('over');
-    banner.textContent = `냉방 용량 여유 · 권장 ${m.recommendedWatts.toLocaleString()}W 대비 설비 ${m.installedWatts.toLocaleString()}W`;
+    banner.textContent = `냉방 용량 넉넉함 · 권장 ${m.recommendedWatts.toLocaleString()}W 대비 현재 ${m.installedWatts.toLocaleString()}W`;
   } else {
     banner.classList.add('adequate');
-    banner.textContent = `설비 용량 적정 · 권장 ${m.recommendedWatts.toLocaleString()}W 대비 현재 ${m.installedWatts.toLocaleString()}W`;
+    banner.textContent = `방 크기에 딱 맞는 용량 · 권장 ${m.recommendedWatts.toLocaleString()}W / 현재 ${m.installedWatts.toLocaleString()}W`;
   }
 
   const occSec = document.getElementById('occupant-readings-section');
@@ -1256,7 +1650,7 @@ function updateAnalyticsUI() {
       .map((occ) => {
         const [r, g, b] = temperatureToRGB(occ.feltTemp);
         const status =
-          occ.feltTemp <= 25.5 ? '쾌적' : occ.feltTemp <= 27.5 ? '보통' : '더움(사각지대)';
+          occ.feltTemp <= 25.5 ? '시원·쾌적' : occ.feltTemp <= 27.5 ? '보통' : '더움(바람 부족)';
         return `
           <div class="occupant-row">
             <span>${occ.name} (${status})</span>
@@ -1344,10 +1738,10 @@ function switchLeftTab(targetTab) {
     pane.classList.toggle('active', pane.id === `tab-pane-${targetTab}`);
   });
   const titleMap = {
-    room: '공간 · 천장 높이 설계',
-    env: '기후 · 습도 · 3D 환경 요소',
-    ac: '시판 상용 에어컨 선택',
-    objects: '칸막이 · 가구 · 발열체',
+    room: '① 방 크기 · 천장 설계',
+    objects: '② 칸막이 · 가구 · 사람',
+    ac: '③ 상용 에어컨 선택',
+    env: '④ 환경 · 창문 · 더위',
     list: '현재 배치 목록',
   };
   document.getElementById('mobile-left-sheet-title').textContent =
@@ -1366,6 +1760,31 @@ function bindEvents() {
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     btn.addEventListener('click', () => switchLeftTab(btn.dataset.tab));
   });
+
+  // 실행 취소 / 다시 실행
+  document.getElementById('btn-undo').addEventListener('click', performUndo);
+  document.getElementById('btn-redo').addEventListener('click', performRedo);
+
+  // 기다리지 않는 10분 후 냉방 결과 즉시 보기
+  document.getElementById('btn-fast-forward').addEventListener('click', runFastForward10Min);
+  document.getElementById('btn-advice-ff').addEventListener('click', runFastForward10Min);
+
+  // 이 방 맞춤 상용 에어컨 자동 추천·배치
+  document.getElementById('btn-auto-recommend-ac').addEventListener('click', () =>
+    autoRecommendAndPlaceAc(true)
+  );
+  document.getElementById('btn-panel-auto-ac').addEventListener('click', () =>
+    autoRecommendAndPlaceAc(true)
+  );
+  document.getElementById('btn-empty-auto-ac').addEventListener('click', () =>
+    autoRecommendAndPlaceAc(true)
+  );
+  document.getElementById('btn-advice-auto-ac').addEventListener('click', () =>
+    autoRecommendAndPlaceAc(true)
+  );
+  document.getElementById('btn-empty-open-modal').addEventListener('click', () =>
+    openCommercialAcModal(null)
+  );
 
   // 데스크톱 좌/우 사이드바 접기·펼치기 (와이드 3D 뷰)
   const wsGrid = document.getElementById('workspace-grid');
@@ -1458,7 +1877,57 @@ function bindEvents() {
     closeCommercialAcModal();
   });
 
-  // 플로팅 빠른 선택 액션 바
+  // 플로팅 에어컨 미니 리모컨 & 빠른 선택 액션 바
+  document.getElementById('quick-btn-power').addEventListener('click', () => {
+    if (state.selection?.type !== 'ac') return;
+    const ac = findEntity(state.selection);
+    if (!ac) return;
+    pushUndoSnapshot();
+    ac.enabled = !ac.enabled;
+    scene3d.syncScene(state);
+    renderInspector(true);
+    renderHierarchyList();
+    updateSelectionQuickBar();
+    updateAnalyticsUI();
+  });
+
+  const adjustSelectedAcTemp = (deltaTemp) => {
+    if (state.selection?.type !== 'ac') return;
+    const ac = findEntity(state.selection);
+    if (!ac) return;
+    pushUndoSnapshot();
+    ac.targetTemp = Number(clamp((Number(ac.targetTemp) || 23) + deltaTemp, 16, 30).toFixed(1));
+    const inspTarget = document.getElementById('insp-ac-target');
+    if (inspTarget) inspTarget.value = ac.targetTemp;
+    renderHierarchyList();
+    updateSelectionQuickBar();
+    updateAnalyticsUI();
+  };
+
+  document.getElementById('quick-btn-temp-down').addEventListener('click', () =>
+    adjustSelectedAcTemp(-0.5)
+  );
+  document.getElementById('quick-btn-temp-up').addEventListener('click', () =>
+    adjustSelectedAcTemp(0.5)
+  );
+
+  document.getElementById('quick-btn-fan').addEventListener('click', () => {
+    if (state.selection?.type !== 'ac') return;
+    const ac = findEntity(state.selection);
+    if (!ac) return;
+    pushUndoSnapshot();
+    const spec = getAcSpec(ac.modelId);
+    const allowed = FAN_MODES.filter((f) => f.id !== 'windfree' || spec.supportsWindFree).map(
+      (f) => f.id
+    );
+    const idx = allowed.indexOf(ac.fanMode);
+    ac.fanMode = allowed[(idx + 1) % allowed.length];
+    const inspFan = document.getElementById('insp-ac-fan');
+    if (inspFan) inspFan.value = ac.fanMode;
+    updateSelectionQuickBar();
+    updateAnalyticsUI();
+  });
+
   document.getElementById('quick-btn-swap-model').addEventListener('click', () => {
     if (state.selection?.type === 'ac') {
       openCommercialAcModal(state.selection.id);
@@ -1467,6 +1936,7 @@ function bindEvents() {
   document.getElementById('quick-btn-rot').addEventListener('click', () => {
     const entity = findEntity(state.selection);
     if (!entity) return;
+    pushUndoSnapshot();
     entity.rotation = (((Number(entity.rotation) || 0) + 45 + 180) % 360) - 180;
     solver.markGeometryDirty();
     scene3d.syncScene(state);
@@ -1554,9 +2024,23 @@ function bindEvents() {
     updateAnalyticsUI();
   };
 
+  // 평수로 방 크기 1초 설정 (배치된 가구·에어컨 유지)
+  document.getElementById('pyeong-preset-chips').addEventListener('click', (e) => {
+    const chip = e.target.closest('[data-pyeong]');
+    if (!chip) return;
+    pushUndoSnapshot();
+    const prevH = state.room.height;
+    state.room.shape = 'rect';
+    state.room.width = Number(chip.dataset.pw);
+    state.room.depth = Number(chip.dataset.pd);
+    syncRoomFormFromState();
+    applyRoomGeometryChange(prevH);
+  });
+
   const bindPair = (rangeId, numId, prop, min, max) => {
     const rangeEl = document.getElementById(rangeId);
     const numEl = document.getElementById(numId);
+    rangeEl.addEventListener('pointerdown', () => pushUndoSnapshot());
     rangeEl.addEventListener('input', () => {
       const prevH = state.room.height;
       const v = clamp(Number(rangeEl.value) || min, min, max);
@@ -1565,6 +2049,7 @@ function bindEvents() {
       applyRoomGeometryChange(prevH);
     });
     numEl.addEventListener('change', () => {
+      pushUndoSnapshot();
       const prevH = state.room.height;
       const v = clamp(Number(numEl.value) || min, min, max);
       numEl.value = v;
@@ -1581,6 +2066,7 @@ function bindEvents() {
   document.getElementById('ceiling-preset-chips').addEventListener('click', (e) => {
     const chip = e.target.closest('[data-ceil-h]');
     if (!chip) return;
+    pushUndoSnapshot();
     const prevH = state.room.height;
     const h = Number(chip.dataset.ceilH);
     state.room.height = h;
@@ -1597,6 +2083,7 @@ function bindEvents() {
   );
 
   document.getElementById('select-room-shape').addEventListener('change', (e) => {
+    pushUndoSnapshot();
     state.room.shape = e.target.value;
     document.getElementById('lshape-cut-fields').style.display =
       state.room.shape === 'l-shape' ? 'block' : 'none';
@@ -1604,12 +2091,14 @@ function bindEvents() {
   });
 
   document.getElementById('input-cut-width').addEventListener('change', (e) => {
+    pushUndoSnapshot();
     state.room.cutWidth = clamp(Number(e.target.value) || 2.0, 0.6, state.room.width - 1.0);
     e.target.value = state.room.cutWidth;
     applyRoomGeometryChange();
   });
 
   document.getElementById('input-cut-depth').addEventListener('change', (e) => {
+    pushUndoSnapshot();
     state.room.cutDepth = clamp(Number(e.target.value) || 1.8, 0.6, state.room.depth - 1.0);
     e.target.value = state.room.cutDepth;
     applyRoomGeometryChange();
@@ -1622,6 +2111,7 @@ function bindEvents() {
     solver.room.initialTemp = state.room.initialTemp;
     solver.resetSimulation();
     solver.voxelizeScene(state.partitions, state.obstacles, state.envElements);
+    scene3d.applyVisOptions();
     updateAnalyticsUI();
   });
 
@@ -1794,6 +2284,7 @@ function bindEvents() {
   });
 
   document.getElementById('btn-clear-objects').addEventListener('click', () => {
+    pushUndoSnapshot();
     state.acs = [];
     state.envElements = [];
     state.partitions = [];
@@ -1805,20 +2296,66 @@ function bindEvents() {
     renderInspector(true);
     renderHierarchyList();
     updateSelectionQuickBar();
+    updateEmptyAcCallout();
     updateAnalyticsUI();
   });
 
-  // 시각화 HUD 접기/펼치기 및 레이어 토글
-  const hudBtn = document.getElementById('btn-collapse-hud');
-  hudBtn.addEventListener('click', () => {
-    state.hudCollapsed = !state.hudCollapsed;
-    hudBtn.textContent = state.hudCollapsed ? '시각화 ▸' : '시각화 ▾';
-    document.querySelectorAll('.hud-collapsible').forEach((el) => {
-      el.style.display = state.hudCollapsed ? 'none' : '';
-    });
-    document.getElementById('slice-sliders-box').style.display = state.hudCollapsed
-      ? 'none'
-      : 'flex';
+  // ✏️ 마우스로 바닥에 칸막이 직접 그리기 모드
+  document.getElementById('btn-hud-draw-wall').addEventListener('click', () => {
+    setDrawWallMode(!state.drawWallActive);
+  });
+  document.getElementById('btn-draw-partition-panel').addEventListener('click', () => {
+    const next = !state.drawWallActive;
+    setDrawWallMode(next);
+    if (next) closeMobileSheets();
+  });
+  document.getElementById('select-draw-wall-preset').addEventListener('change', (e) => {
+    if (state.drawWallActive) {
+      scene3d.setDrawPartitionMode(e.target.value);
+    }
+  });
+  document.getElementById('btn-cancel-draw-mode').addEventListener('click', () => {
+    setDrawWallMode(false);
+  });
+
+  // 직관적인 4버튼 메인 시각화 툴바 + 세부 옵션 서랍
+  document.getElementById('btn-mode-temp').addEventListener('click', (e) => {
+    const btn = e.currentTarget;
+    const on = !btn.classList.contains('active');
+    btn.classList.toggle('active', on);
+    document.getElementById('btn-vis-zone-labels').classList.toggle('active', on);
+    document.getElementById('row-slice-y').style.display = on ? 'flex' : 'none';
+    scene3d.setVisOptions({ sliceY: on, zoneLabels: on });
+  });
+
+  document.getElementById('btn-mode-wind').addEventListener('click', (e) => {
+    const btn = e.currentTarget;
+    const on = !btn.classList.contains('active');
+    btn.classList.toggle('active', on);
+    scene3d.setVisOptions({ particles: on });
+  });
+
+  document.getElementById('btn-mode-hotspot').addEventListener('click', (e) => {
+    const btn = e.currentTarget;
+    const on = !btn.classList.contains('active');
+    btn.classList.toggle('active', on);
+    scene3d.setVisOptions({ volume: on, volumeHotOnly: true });
+  });
+
+  document.getElementById('btn-mode-vslice').addEventListener('click', (e) => {
+    const btn = e.currentTarget;
+    const on = !btn.classList.contains('active');
+    btn.classList.toggle('active', on);
+    document.getElementById('vslice-quick-box').style.display = on ? 'flex' : 'none';
+    scene3d.setVisOptions({ sliceVertical: on });
+  });
+
+  const advBtn = document.getElementById('btn-toggle-adv-hud');
+  advBtn.addEventListener('click', () => {
+    state.advHudOpen = !state.advHudOpen;
+    advBtn.classList.toggle('active', state.advHudOpen);
+    advBtn.textContent = state.advHudOpen ? '세부 옵션 ▴' : '세부 옵션 ▾';
+    document.getElementById('adv-hud-drawer').style.display = state.advHudOpen ? 'flex' : 'none';
   });
 
   const bindVisBtn = (btnId, optKey, extraFn) => {
@@ -1831,21 +2368,13 @@ function bindEvents() {
     });
   };
 
-  bindVisBtn('btn-vis-particles', 'particles');
-  bindVisBtn('btn-vis-slice-y', 'sliceY', (on) => {
-    document.getElementById('row-slice-y').style.display = on ? 'flex' : 'none';
-  });
-  bindVisBtn('btn-vis-slice-v', 'sliceVertical', (on) => {
-    document.getElementById('row-slice-v').style.display = on ? 'flex' : 'none';
-  });
-  bindVisBtn('btn-vis-volume', 'volume', (on) => {
-    document.getElementById('row-vol-mode').style.display = on ? 'flex' : 'none';
-  });
+  bindVisBtn('btn-vis-zone-labels', 'zoneLabels');
   bindVisBtn('btn-vis-vectors', 'vectors');
   bindVisBtn('btn-vis-ceiling', 'ceiling');
   bindVisBtn('btn-vis-rulers', 'rulers');
   bindVisBtn('btn-vis-snap', null, (on) => scene3d.setSnapEnabled(on));
   bindVisBtn('btn-vis-probe', null, (on) => {
+    if (on && state.drawWallActive) setDrawWallMode(false);
     scene3d.setProbeMode(on);
     document.getElementById('probe-readout-pill').style.display = on ? 'block' : 'none';
   });
@@ -1859,15 +2388,12 @@ function bindEvents() {
   const updateVerticalSlice = () => {
     const axis = document.getElementById('select-slice-v-axis').value;
     const pos = Number(document.getElementById('range-slice-v').value);
-    document.getElementById('val-slice-v').textContent = `${axis.toUpperCase()}축 ${Math.round(pos * 100)}%`;
+    const axisName = axis === 'z' ? '세로' : '가로';
+    document.getElementById('val-slice-v').textContent = `${axisName} ${Math.round(pos * 100)}%`;
     scene3d.setVisOptions({ sliceVerticalAxis: axis, sliceVerticalPos: pos });
   };
   document.getElementById('select-slice-v-axis').addEventListener('change', updateVerticalSlice);
   document.getElementById('range-slice-v').addEventListener('input', updateVerticalSlice);
-
-  document.getElementById('chk-vol-hot-only').addEventListener('change', (e) => {
-    scene3d.setVisOptions({ volumeHotOnly: e.target.checked });
-  });
 
   // 우측 인스펙터 이벤트 위임
   const inspBox = document.getElementById('inspector-container');
@@ -1880,6 +2406,7 @@ function bindEvents() {
     if (actBtn) {
       const act = actBtn.dataset.act;
       if (act === 'rotate45') {
+        pushUndoSnapshot();
         entity.rotation = (((Number(entity.rotation) || 0) + 45 + 180) % 360) - 180;
         solver.markGeometryDirty();
         scene3d.syncScene(state);
@@ -1892,18 +2419,21 @@ function bindEvents() {
       } else if (act === 'open-swap-modal' && state.selection.type === 'ac') {
         openCommercialAcModal(entity.id);
       } else if (act === 'fit-ceiling' && state.selection.type === 'partition') {
+        pushUndoSnapshot();
         entity.h = Number(Math.max(0.3, state.room.height - (Number(entity.y) || 0)).toFixed(2));
         solver.markGeometryDirty();
         scene3d.syncScene(state);
         renderInspector(true);
         renderHierarchyList();
       } else if (act === 'ac-flush-ceiling' && state.selection.type === 'ac') {
+        pushUndoSnapshot();
         const spec = getAcSpec(entity.modelId);
         entity.y = Number((state.room.height - spec.dimensions.h).toFixed(2));
         scene3d.syncScene(state);
         syncInspectorCoordsInPlace(entity);
         renderHierarchyList();
       } else if (act === 'ac-drop-ceiling' && state.selection.type === 'ac') {
+        pushUndoSnapshot();
         const spec = getAcSpec(entity.modelId);
         entity.y = Number(Math.max(1.4, state.room.height - spec.dimensions.h - 0.7).toFixed(2));
         scene3d.syncScene(state);
@@ -2005,7 +2535,6 @@ function bindEvents() {
     const jsonStr = JSON.stringify(payload, null, 2);
     const filename = `room-cooling-layout-${state.room.width}x${state.room.depth}x${state.room.height}m.json`;
 
-    // 안드로이드 WebView 등 모바일 공유 시트 지원 시 활용 가능하도록 처리
     if (/Android/i.test(navigator.userAgent) && navigator.canShare) {
       try {
         const file = new File([jsonStr], filename, { type: 'application/json' });
@@ -2044,6 +2573,7 @@ function bindEvents() {
         renderAcCatalog();
       }
       if (parsed.room && Array.isArray(parsed.acs)) {
+        pushUndoSnapshot();
         state.room = {
           humidity: 60,
           roofLoad: 'mid',
@@ -2055,6 +2585,7 @@ function bindEvents() {
         state.partitions = Array.isArray(parsed.partitions) ? parsed.partitions : [];
         state.obstacles = Array.isArray(parsed.obstacles) ? parsed.obstacles : [];
         state.selection = null;
+        setDrawWallMode(false);
         syncRoomFormFromState();
         solver.configureRoom(state.room);
         solver.voxelizeScene(state.partitions, state.obstacles, state.envElements);
@@ -2063,6 +2594,7 @@ function bindEvents() {
         renderInspector(true);
         renderHierarchyList();
         updateSelectionQuickBar();
+        updateEmptyAcCallout();
         updateAnalyticsUI();
       }
     } catch (err) {
@@ -2077,12 +2609,32 @@ function bindEvents() {
       return;
     }
 
+    if (e.key === 'Escape' && state.drawWallActive) {
+      setDrawWallMode(false);
+      return;
+    }
+
     const tag = document.activeElement?.tagName;
     if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+      e.preventDefault();
+      performUndo();
+      return;
+    }
+    if (
+      (e.ctrlKey || e.metaKey) &&
+      (e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z'))
+    ) {
+      e.preventDefault();
+      performRedo();
+      return;
+    }
 
     if (e.key === 'r' || e.key === 'R') {
       const entity = findEntity(state.selection);
       if (entity) {
+        pushUndoSnapshot();
         entity.rotation = (((Number(entity.rotation) || 0) + 45 + 180) % 360) - 180;
         solver.markGeometryDirty();
         scene3d.syncScene(state);
@@ -2110,6 +2662,7 @@ function bindEvents() {
 }
 
 function snapEntityToWallSide(entity, side, off) {
+  pushUndoSnapshot();
   const r = state.room;
   if (side === 'north') {
     entity.z = off;
@@ -2134,6 +2687,7 @@ function duplicateSelected() {
   const sel = state.selection;
   const entity = findEntity(sel);
   if (!sel || !entity) return;
+  pushUndoSnapshot();
 
   const copy = structuredClone(entity);
   copy.id = uid(sel.type);
@@ -2153,11 +2707,13 @@ function duplicateSelected() {
   renderInspector(true);
   renderHierarchyList();
   updateSelectionQuickBar();
+  updateEmptyAcCallout();
 }
 
 function deleteSelected() {
   const sel = state.selection;
   if (!sel) return;
+  pushUndoSnapshot();
   if (sel.type === 'ac') state.acs = state.acs.filter((a) => a.id !== sel.id);
   else if (sel.type === 'env') state.envElements = state.envElements.filter((e) => e.id !== sel.id);
   else if (sel.type === 'partition') state.partitions = state.partitions.filter((p) => p.id !== sel.id);
@@ -2170,6 +2726,7 @@ function deleteSelected() {
   renderInspector(true);
   renderHierarchyList();
   updateSelectionQuickBar();
+  updateEmptyAcCallout();
   updateAnalyticsUI();
 }
 
@@ -2207,4 +2764,6 @@ function animate(now) {
 initStaticDropdownsAndCatalogs();
 bindEvents();
 loadTemplate('apt-living-kitchen');
+isBooting = false;
+updateUndoRedoButtons();
 requestAnimationFrame(animate);
