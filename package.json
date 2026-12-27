@@ -1,0 +1,16 @@
+{
+  "name": "room-cooling-simulator-3d",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "3D 공간 냉방 시뮬레이터 — 방 치수·천장 높이·단내림·창문/습도 환경 설계, 칸막이·장애물 자유 배치 및 시판·커스텀 에어컨 3D 열유체 냉방 시뮬레이터",
+  "scripts": {
+    "start": "node server.js",
+    "build": "node build.js",
+    "check": "node --check server.js && node --check build.js && node --check public/js/catalog.js && node --check public/js/cfd-solver.js && node --check public/js/scene3d.js && node --check public/js/app.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "three": "^0.170.0"
+  }
+}

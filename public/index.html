@@ -1,0 +1,518 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>3D 공간 냉방 시뮬레이터 · 천장 높이·환경·에어컨 기류 설계</title>
+  <meta
+    name="description"
+    content="방의 가로·세로·천장 층고(1.8~8.0m)와 단내림 천장, 창문·열린 문·습도·지붕 복사열 등 환경 조건을 설정하고 시판 및 커스텀 에어컨을 자유 배치해 3D 냉방을 시뮬레이션합니다."
+  />
+  <link rel="stylesheet" href="/index.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/vendor/three/build/three.module.js",
+        "three/addons/": "/vendor/three/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand-group">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2v20M2 12h20M4.93 4.93l14.14 14.14M19.07 4.93L4.93 19.07" />
+          </svg>
+        </div>
+        <div class="brand-title-wrap">
+          <h1 class="brand-title">3D 공간 냉방 시뮬레이터</h1>
+          <span id="room-summary-badge" class="room-summary-badge">7.6 × 5.2 × 층고 2.50m · 39.5m² (12.0평)</span>
+        </div>
+      </div>
+
+      <div class="sim-transport" role="group" aria-label="시뮬레이션 제어">
+        <button id="btn-play-pause" type="button" class="btn btn-primary">
+          ⏸ 일시정지
+        </button>
+        <button id="btn-reset-sim" type="button" class="btn">
+          ↺ 온도 초기화
+        </button>
+        <div id="sim-clock" class="sim-clock" aria-live="off">00:00</div>
+        <div id="speed-segmented" class="speed-segmented" role="group" aria-label="시뮬레이션 배속">
+          <button type="button" class="speed-btn" data-speed="1">1x</button>
+          <button type="button" class="speed-btn active" data-speed="5">5x</button>
+          <button type="button" class="speed-btn" data-speed="15">15x</button>
+          <button type="button" class="speed-btn" data-speed="30">30x</button>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <div class="cam-group" role="group" aria-label="카메라 시점">
+          <button id="btn-cam-3d" type="button" class="btn-ghost">3D 입체</button>
+          <button id="btn-cam-top" type="button" class="btn-ghost">평면도</button>
+          <button id="btn-cam-front" type="button" class="btn-ghost">정면</button>
+          <button id="btn-cam-side" type="button" class="btn-ghost">측면</button>
+        </div>
+        <button id="btn-export-json" type="button" class="btn btn-sm">설계 저장</button>
+        <button id="btn-import-json" type="button" class="btn btn-sm">불러오기</button>
+        <input id="input-import-file" type="file" accept="application/json,.json" hidden />
+      </div>
+    </header>
+
+    <main class="workspace-grid">
+      <!-- 좌측 공간·천장 / 환경 / 에어컨 / 칸막이·가구 / 목록 -->
+      <aside class="sidebar-left" aria-label="공간 설계 및 카탈로그">
+        <nav class="nav-tabs" role="tablist">
+          <button id="tab-btn-room" type="button" class="tab-btn active" data-tab="room" role="tab">공간·천장</button>
+          <button id="tab-btn-env" type="button" class="tab-btn" data-tab="env" role="tab">환경·창문</button>
+          <button id="tab-btn-ac" type="button" class="tab-btn" data-tab="ac" role="tab">에어컨</button>
+          <button id="tab-btn-objects" type="button" class="tab-btn" data-tab="objects" role="tab">칸막이·가구</button>
+          <button id="tab-btn-list" type="button" class="tab-btn" data-tab="list" role="tab">목록</button>
+        </nav>
+
+        <div class="panel-scroll">
+          <!-- 탭 1: 방 치수 및 천장 높이 설계 -->
+          <section id="tab-pane-room" class="tab-pane active" aria-labelledby="tab-btn-room">
+            <div class="section-block">
+              <div class="section-header">
+                <h2 class="section-title">빠른 공간 프리셋</h2>
+                <span class="section-hint">즉시 불러오기</span>
+              </div>
+              <div id="template-grid" class="template-grid"></div>
+            </div>
+
+            <div class="section-block">
+              <div class="section-header">
+                <h2 class="section-title">평면 구조 및 가로·세로 치수</h2>
+                <span class="section-hint">단위: m</span>
+              </div>
+
+              <div class="field-row">
+                <label class="field-label-line" for="select-room-shape">
+                  <span>평면 형태</span>
+                </label>
+                <select id="select-room-shape" class="select-input">
+                  <option value="rect">직사각형 기본 구조</option>
+                  <option value="l-shape">ㄱ자형 구조 (코너 제외 영역 설정)</option>
+                </select>
+              </div>
+
+              <div class="field-row">
+                <label class="field-label-line" for="input-room-width">
+                  <span>가로 길이 (W)</span>
+                  <span id="label-width-py" class="field-unit-val">7.6 m</span>
+                </label>
+                <div class="dim-input-pair">
+                  <input id="range-room-width" type="range" min="2.5" max="20.0" step="0.1" value="7.6" />
+                  <input id="input-room-width" type="number" class="num-input" min="2.5" max="20.0" step="0.1" value="7.6" />
+                </div>
+              </div>
+
+              <div class="field-row">
+                <label class="field-label-line" for="input-room-depth">
+                  <span>세로 깊이 (D)</span>
+                  <span id="label-depth-py" class="field-unit-val">5.2 m</span>
+                </label>
+                <div class="dim-input-pair">
+                  <input id="range-room-depth" type="range" min="2.5" max="20.0" step="0.1" value="5.2" />
+                  <input id="input-room-depth" type="number" class="num-input" min="2.5" max="20.0" step="0.1" value="5.2" />
+                </div>
+              </div>
+
+              <div id="lshape-cut-fields" style="display: none;">
+                <div class="grid-2col">
+                  <div class="field-row">
+                    <label class="field-label-line" for="input-cut-width">
+                      <span>코너 제외 가로 (m)</span>
+                    </label>
+                    <input id="input-cut-width" type="number" class="num-input" min="0.8" max="15.0" step="0.1" value="2.4" />
+                  </div>
+                  <div class="field-row">
+                    <label class="field-label-line" for="input-cut-depth">
+                      <span>코너 제외 세로 (m)</span>
+                    </label>
+                    <input id="input-cut-depth" type="number" class="num-input" min="0.8" max="15.0" step="0.1" value="2.0" />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="section-block">
+              <div class="section-header">
+                <h2 class="section-title">천장 높이 (층고) 및 단차 설계</h2>
+                <span class="section-hint">1.8m ~ 8.0m</span>
+              </div>
+
+              <div class="field-row">
+                <label class="field-label-line" for="input-room-height">
+                  <span>전체 천장 층고 (H)</span>
+                  <span id="label-height-val" class="field-unit-val">2.50 m</span>
+                </label>
+                <div class="dim-input-pair">
+                  <input id="range-room-height" type="range" min="1.8" max="8.0" step="0.05" value="2.5" />
+                  <input id="input-room-height" type="number" class="num-input" min="1.8" max="8.0" step="0.05" value="2.5" />
+                </div>
+              </div>
+
+              <div class="field-row">
+                <span class="field-label-line"><span>유형별 빠른 층고 선택</span></span>
+                <div id="ceiling-preset-chips" class="preset-chip-grid"></div>
+              </div>
+
+              <div class="grid-2col" style="margin-top: 10px;">
+                <button id="btn-quick-ceiling-drop" type="button" class="btn btn-sm">
+                  + 부분 단내림 천장 추가
+                </button>
+                <button id="btn-quick-ceiling-beam" type="button" class="btn btn-sm">
+                  + 천장 구조 들보 추가
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <!-- 탭 2: 기후·습도·지붕 환경 및 3D 환경 요소 추가 -->
+          <section id="tab-pane-env" class="tab-pane" aria-labelledby="tab-btn-env">
+            <div class="section-block">
+              <div class="section-header">
+                <h2 class="section-title">실내외 기후 · 습도 · 지붕 환경</h2>
+                <span class="section-hint">열·잠열 부하</span>
+              </div>
+
+              <div class="grid-2col" style="margin-bottom: 10px;">
+                <div class="field-row">
+                  <label class="field-label-line" for="input-initial-temp">
+                    <span>초기 실내 (°C)</span>
+                  </label>
+                  <input id="input-initial-temp" type="number" class="num-input" min="18" max="42" step="0.5" value="31.0" />
+                </div>
+                <div class="field-row">
+                  <label class="field-label-line" for="input-outdoor-temp">
+                    <span>실외 기온 (°C)</span>
+                  </label>
+                  <input id="input-outdoor-temp" type="number" class="num-input" min="15" max="45" step="0.5" value="35.0" />
+                </div>
+              </div>
+
+              <div class="field-row">
+                <label class="field-label-line" for="input-room-humidity">
+                  <span>초기 상대 습도 (잠열·제습 부하)</span>
+                  <span id="label-humidity-val" class="field-unit-val">62%</span>
+                </label>
+                <div class="dim-input-pair">
+                  <input id="range-room-humidity" type="range" min="25" max="90" step="1" value="62" />
+                  <input id="input-room-humidity" type="number" class="num-input" min="25" max="90" step="1" value="62" />
+                </div>
+              </div>
+
+              <div class="field-row">
+                <label class="field-label-line" for="select-roof-load">
+                  <span>천장 · 지붕 열환경</span>
+                </label>
+                <select id="select-roof-load" class="select-input"></select>
+              </div>
+
+              <div class="field-row">
+                <label class="field-label-line" for="select-insulation">
+                  <span>외벽 단열 성능</span>
+                </label>
+                <select id="select-insulation" class="select-input"></select>
+              </div>
+
+              <div class="field-row">
+                <label class="field-label-line" for="select-ventilation">
+                  <span>환기 · 외기 침기율</span>
+                </label>
+                <select id="select-ventilation" class="select-input"></select>
+              </div>
+
+              <div class="field-row">
+                <label class="field-label-line" for="select-window-wall">
+                  <span>기본 외벽 일사 방향</span>
+                </label>
+                <select id="select-window-wall" class="select-input"></select>
+              </div>
+            </div>
+
+            <div class="section-block">
+              <div class="section-header">
+                <h2 class="section-title">3D 환경 요소 직접 배치</h2>
+                <span class="section-hint">다중 추가 가능</span>
+              </div>
+              <div id="env-element-catalog-list" class="catalog-list"></div>
+            </div>
+          </section>
+
+          <!-- 탭 3: 시판 전 라인업 & 커스텀 에어컨 직접 등록 -->
+          <section id="tab-pane-ac" class="tab-pane" aria-labelledby="tab-btn-ac">
+            <div class="section-header">
+              <h2 class="section-title">시판 · 환경 · 커스텀 에어컨</h2>
+              <button id="btn-toggle-custom-ac" type="button" class="btn btn-primary btn-sm">
+                + 내 에어컨 직접 만들기
+              </button>
+            </div>
+
+            <div id="custom-ac-builder" class="custom-builder-box" style="display: none;">
+              <div class="section-header" style="margin-bottom: 8px;">
+                <span style="font-size: 12px; font-weight: 700; color: var(--accent-cool);">사용자 커스텀 에어컨 스펙 입력</span>
+                <button id="btn-close-custom-ac" type="button" class="btn-ghost" style="height: 22px; padding: 0 6px;">닫기</button>
+              </div>
+
+              <div class="grid-2col" style="margin-bottom: 7px;">
+                <div class="field-row">
+                  <label class="field-label-line" for="cust-ac-brand"><span>브랜드/제조사</span></label>
+                  <input id="cust-ac-brand" type="text" class="num-input" style="font-family: var(--font-sans);" value="직접 등록" />
+                </div>
+                <div class="field-row">
+                  <label class="field-label-line" for="cust-ac-name"><span>모델명</span></label>
+                  <input id="cust-ac-name" type="text" class="num-input" style="font-family: var(--font-sans);" value="커스텀 인버터" />
+                </div>
+              </div>
+
+              <div class="grid-2col" style="margin-bottom: 7px;">
+                <div class="field-row">
+                  <label class="field-label-line" for="cust-ac-form"><span>설치 · 토출 형태</span></label>
+                  <select id="cust-ac-form" class="select-input">
+                    <option value="wall">벽걸이형</option>
+                    <option value="window">창문·이동식</option>
+                    <option value="stand">스탠드형</option>
+                    <option value="ceiling-1way">천장형 1-Way</option>
+                    <option value="ceiling-2way">천장형 2-Way</option>
+                    <option value="ceiling-4way">천장형 4-Way</option>
+                    <option value="ceiling-360">천장형 360 원형</option>
+                    <option value="ceiling-suspended">고층고 천장 현수형</option>
+                    <option value="env-hvac">항온항습 · 환경공조기</option>
+                  </select>
+                </div>
+                <div class="field-row">
+                  <label class="field-label-line" for="cust-ac-pyeong"><span>권장 평형 (평)</span></label>
+                  <input id="cust-ac-pyeong" type="number" class="num-input" min="3" max="120" step="1" value="15" />
+                </div>
+              </div>
+
+              <div class="grid-2col" style="margin-bottom: 7px;">
+                <div class="field-row">
+                  <label class="field-label-line" for="cust-ac-cap"><span>정격 냉방능력</span></label>
+                  <input id="cust-ac-cap" type="number" class="num-input" min="500" max="60000" step="100" value="6000" />
+                </div>
+                <div class="field-row">
+                  <label class="field-label-line" for="cust-ac-unit"><span>입력 단위</span></label>
+                  <select id="cust-ac-unit" class="select-input">
+                    <option value="W">W (와트)</option>
+                    <option value="kcal">kcal/h (자동 W 환산)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="grid-2col" style="margin-bottom: 7px;">
+                <div class="field-row">
+                  <label class="field-label-line" for="cust-ac-cmm"><span>풍량 (CMM)</span></label>
+                  <input id="cust-ac-cmm" type="number" class="num-input" min="3" max="100" step="0.5" value="18.0" />
+                </div>
+                <div class="field-row">
+                  <label class="field-label-line" for="cust-ac-kw"><span>소비전력 (kW)</span></label>
+                  <input id="cust-ac-kw" type="number" class="num-input" min="0.2" max="20" step="0.05" value="1.75" />
+                </div>
+              </div>
+
+              <div class="grid-3col" style="margin-bottom: 9px;">
+                <div class="field-row">
+                  <label class="field-label-line" for="cust-ac-w"><span>가로(m)</span></label>
+                  <input id="cust-ac-w" type="number" class="num-input" min="0.25" max="3.0" step="0.02" value="0.88" />
+                </div>
+                <div class="field-row">
+                  <label class="field-label-line" for="cust-ac-h"><span>높이(m)</span></label>
+                  <input id="cust-ac-h" type="number" class="num-input" min="0.06" max="2.6" step="0.02" value="0.31" />
+                </div>
+                <div class="field-row">
+                  <label class="field-label-line" for="cust-ac-d"><span>깊이(m)</span></label>
+                  <input id="cust-ac-d" type="number" class="num-input" min="0.15" max="2.0" step="0.02" value="0.23" />
+                </div>
+              </div>
+
+              <button id="btn-create-custom-ac" type="button" class="btn btn-primary" style="width: 100%;">
+                카탈로그 등록 및 공간에 바로 배치
+              </button>
+            </div>
+
+            <div id="ac-filter-bar" class="filter-bar">
+              <button type="button" class="filter-chip active" data-filter="all">전체</button>
+              <button type="button" class="filter-chip" data-filter="wall">벽걸이·창문·이동식</button>
+              <button type="button" class="filter-chip" data-filter="stand">스탠드</button>
+              <button type="button" class="filter-chip" data-filter="ceiling">천장형(1·2·4Way·360)</button>
+              <button type="button" class="filter-chip" data-filter="commercial">현수·상업·항온항습</button>
+            </div>
+            <div id="ac-catalog-list" class="catalog-list"></div>
+          </section>
+
+          <!-- 탭 4: 칸막이 및 가구·장애물 -->
+          <section id="tab-pane-objects" class="tab-pane" aria-labelledby="tab-btn-objects">
+            <div class="section-block">
+              <div class="section-header">
+                <h2 class="section-title">칸막이 · 가벽 · 파티션 추가</h2>
+                <span class="section-hint">자유 치수/각도</span>
+              </div>
+              <div id="partition-preset-list" class="catalog-list"></div>
+            </div>
+
+            <div class="section-block">
+              <div class="section-header">
+                <h2 class="section-title">장애물 · 가구 · 발열체 추가</h2>
+                <span class="section-hint">드래그 이동</span>
+              </div>
+              <div id="obstacle-catalog-list" class="catalog-list"></div>
+            </div>
+          </section>
+
+          <!-- 탭 5: 배치된 전체 요소 목록 -->
+          <section id="tab-pane-list" class="tab-pane" aria-labelledby="tab-btn-list">
+            <div class="section-header">
+              <h2 class="section-title">현재 배치된 전체 요소</h2>
+              <button id="btn-clear-objects" type="button" class="btn btn-danger btn-sm">전체 비우기</button>
+            </div>
+            <div id="scene-hierarchy-list" class="hierarchy-list"></div>
+          </section>
+        </div>
+      </aside>
+
+      <!-- 중앙 3D 뷰포트 -->
+      <section class="viewport-area" aria-label="3D 공간 설계 및 냉방 시뮬레이션 화면">
+        <div id="canvas-mount" class="canvas-mount"></div>
+
+        <div class="viewport-overlay-top">
+          <div class="viewport-hud-left">
+            <div class="vis-toolbar" role="toolbar" aria-label="3D 열유체 시각화 레이어">
+              <button id="btn-vis-particles" type="button" class="vis-toggle active">냉기 기류 파티클</button>
+              <button id="btn-vis-slice-y" type="button" class="vis-toggle active">수평 열화상 단면</button>
+              <button id="btn-vis-slice-v" type="button" class="vis-toggle">수직 열화상 단면</button>
+              <button id="btn-vis-volume" type="button" class="vis-toggle">3D 온도 볼륨</button>
+              <button id="btn-vis-vectors" type="button" class="vis-toggle">3D 풍속 벡터</button>
+              <button id="btn-vis-ceiling" type="button" class="vis-toggle active">천장면·격자</button>
+              <button id="btn-vis-rulers" type="button" class="vis-toggle active">치수선</button>
+              <button id="btn-vis-snap" type="button" class="vis-toggle active">0.1m 스냅</button>
+              <button id="btn-vis-probe" type="button" class="vis-toggle probe">온도 측정 핀</button>
+            </div>
+
+            <div id="slice-sliders-box" class="slice-sliders-float">
+              <div id="row-slice-y" class="slice-control-line">
+                <div class="field-label-line">
+                  <span>수평 단면 높이 (Y)</span>
+                  <span id="val-slice-y" class="field-unit-val">1.10 m</span>
+                </div>
+                <input id="range-slice-y" type="range" min="0.15" max="2.4" step="0.05" value="1.1" />
+              </div>
+
+              <div id="row-slice-v" class="slice-control-line" style="display: none;">
+                <div class="field-label-line">
+                  <span>수직 단면 축 / 위치</span>
+                  <span id="val-slice-v" class="field-unit-val">X축 50%</span>
+                </div>
+                <div class="dim-input-pair" style="grid-template-columns: 74px 1fr;">
+                  <select id="select-slice-v-axis" class="select-input" style="height: 24px; font-size: 11px; padding: 0 5px;">
+                    <option value="x">가로 X</option>
+                    <option value="z">세로 Z</option>
+                  </select>
+                  <input id="range-slice-v" type="range" min="0.05" max="0.95" step="0.02" value="0.5" />
+                </div>
+              </div>
+
+              <div id="row-vol-mode" class="slice-control-line" style="display: none;">
+                <label class="toggle-line" style="padding: 2px 0;">
+                  <span>미냉방 사각지대(27°C↑)만 강조</span>
+                  <input id="chk-vol-hot-only" type="checkbox" />
+                </label>
+              </div>
+
+              <div id="probe-readout-pill" style="display: none; font-family: var(--font-mono); font-size: 11.5px; color: #ccfbf1; padding-top: 4px; border-top: 1px solid var(--border-subtle);">
+                바닥을 클릭해 측정 핀을 놓으세요
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="viewport-overlay-bottom">
+          <div class="thermal-legend" aria-label="온도 색상 범례">
+            <div class="legend-bar"></div>
+            <div class="legend-labels">
+              <span>17°C 냉기</span>
+              <span>21°C</span>
+              <span>24°C 쾌적</span>
+              <span>28°C</span>
+              <span>33°C+ 고온</span>
+            </div>
+          </div>
+
+          <div class="controls-hint-bar">
+            객체 드래그: 위치 이동 · 빈 공간 드래그: 3D 회전 · 우클릭 드래그: 화면 이동 · 휠: 확대/축소 · 단축키 R: 45° 회전 / Del: 삭제
+          </div>
+        </div>
+      </section>
+
+      <!-- 우측 선택 객체 정밀 편집 & 실시간 냉방 분석 -->
+      <aside class="sidebar-right" aria-label="객체 속성 편집 및 냉방 분석">
+        <section class="inspector-pane" aria-label="선택 객체 정밀 편집">
+          <div id="inspector-container">
+            <div class="empty-inspector">
+              3D 화면에서 에어컨, 환경 요소, 칸막이, 장애물을 클릭하면 위치·높이·치수·회전 각도·풍향을 정밀 조절할 수 있습니다.
+            </div>
+          </div>
+        </section>
+
+        <section class="analytics-pane" aria-label="실시간 냉방 성능 분석">
+          <div class="section-header">
+            <h2 class="section-title">실시간 3D 냉방 · 환경 분석</h2>
+            <span class="section-hint">생활권 0.3~1.7m 기준</span>
+          </div>
+
+          <div class="metrics-table">
+            <div class="metric-cell">
+              <div class="metric-label">생활권 체감 평균</div>
+              <div id="metric-comfort-temp" class="metric-value">31.0°C</div>
+              <div id="metric-comfort-delta" class="metric-sub">초기 대비 0.0°C</div>
+            </div>
+            <div class="metric-cell">
+              <div class="metric-label">상대습도 · 천장층 온도</div>
+              <div id="metric-humidity" class="metric-value">62%</div>
+              <div id="metric-ceiling-temp" class="metric-sub">천장부 31.2°C</div>
+            </div>
+            <div class="metric-cell">
+              <div class="metric-label">공간 냉방 균일도</div>
+              <div id="metric-uniformity" class="metric-value">100%</div>
+              <div id="metric-deadzone" class="metric-sub">사각지대 0%</div>
+            </div>
+            <div class="metric-cell">
+              <div class="metric-label">소비전력 · 누적량</div>
+              <div id="metric-power-kw" class="metric-value">0.00 kW</div>
+              <div id="metric-energy-kwh" class="metric-sub">누적 0.000 kWh</div>
+            </div>
+          </div>
+
+          <div id="capacity-assessment-banner" class="capacity-banner">
+            냉방 용량 적정성 계산 중...
+          </div>
+
+          <div class="chart-box">
+            <div class="field-label-line" style="margin-bottom: 5px;">
+              <span style="font-size: 11.5px; font-weight: 600;">시간별 실내 온도 하강 곡선</span>
+              <span style="font-size: 10.5px; color: var(--text-muted);">실선: 생활권 / 점선: 목표</span>
+            </div>
+            <canvas id="cooling-curve-canvas" class="chart-canvas" width="310" height="110"></canvas>
+          </div>
+
+          <div id="occupant-readings-section">
+            <div class="section-header" style="margin-bottom: 6px;">
+              <h3 class="section-title">재실자 위치별 체감 온도</h3>
+              <span class="section-hint">습도·풍속 반영</span>
+            </div>
+            <div id="occupant-readings-list" class="occupant-list"></div>
+          </div>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>
