@@ -265,8 +265,8 @@ function setDrawWallMode(active) {
   if (hudBtn) hudBtn.classList.toggle('active', state.drawWallActive);
   if (panelBtn) {
     panelBtn.textContent = state.drawWallActive
-      ? '그리기 모드 켜짐 (클릭 시 해제)'
-      : '✏️ 바닥에 칸막이 그리기';
+      ? '그리기 활성화됨 (해제)'
+      : '바닥에 칸막이 그리기';
   }
   if (banner) banner.style.display = state.drawWallActive ? 'flex' : 'none';
   if (state.drawWallActive && probeBtn) {
@@ -438,11 +438,11 @@ function updateRoomHeaderLabels() {
   document.getElementById('label-depth-py').textContent = `${r.depth.toFixed(1)} m`;
   document.getElementById('label-height-val').textContent = `${r.height.toFixed(2)} m`;
 
-  document.getElementById('room-summary-badge').textContent = `${r.width.toFixed(1)} × ${r.depth.toFixed(1)} × 층고 ${r.height.toFixed(2)}m · ${areaM2.toFixed(1)}m² (${pyeong.toFixed(1)}평)`;
+  document.getElementById('room-summary-badge').textContent = `${r.width.toFixed(1)} × ${r.depth.toFixed(1)} × H ${r.height.toFixed(2)}m · ${pyeong.toFixed(1)}평`;
 
   const panelHint = document.getElementById('panel-room-area-hint');
   if (panelHint) {
-    panelHint.textContent = `현재 ${pyeong.toFixed(1)}평 (${areaM2.toFixed(1)}m²)`;
+    panelHint.textContent = `${pyeong.toFixed(1)}평 · ${areaM2.toFixed(1)}m²`;
   }
 
   document.querySelectorAll('#pyeong-preset-chips .preset-chip').forEach((chip) => {
@@ -1091,12 +1091,12 @@ function updateSelectionQuickBar() {
     const spec = getAcSpec(entity.modelId);
     titleEl.textContent = `${spec.shortName}`;
     acControls.style.display = 'inline-flex';
-    powerBtn.textContent = entity.enabled ? '켜짐 ON' : '꺼짐 OFF';
+    powerBtn.textContent = entity.enabled ? 'ON' : 'OFF';
     powerBtn.className = entity.enabled ? 'btn btn-primary btn-sm' : 'btn btn-danger btn-sm';
     tempVal.textContent = `${Number(entity.targetTemp).toFixed(1)}°`;
-    fanBtn.textContent = `바람: ${FAN_SHORT_LABELS[entity.fanMode] || '강풍'}`;
+    fanBtn.textContent = `${FAN_SHORT_LABELS[entity.fanMode] || '강풍'}`;
   } else {
-    titleEl.textContent = entity.name || '선택 객체';
+    titleEl.textContent = entity.name || '선택됨';
     acControls.style.display = 'none';
   }
 }
@@ -1164,7 +1164,7 @@ function renderHierarchyList() {
   }
 
   if (rows.length === 0) {
-    container.innerHTML = `<div class="empty-inspector">배치된 요소가 없습니다. 상단 '✨ 자동 추천' 또는 '+ 상용 에어컨 선택'을 눌러 시작해 보세요.</div>`;
+    container.innerHTML = `<div class="empty-inspector">배치된 요소가 없습니다. 상단 '자동 추천' 또는 '+ 에어컨 선택'을 눌러 시작해 보세요.</div>`;
   } else {
     container.innerHTML = rows.join('');
   }
@@ -1597,20 +1597,20 @@ function updateAnalyticsUI() {
     document.getElementById('metric-comfort-delta').textContent = `처음보다 +${delta.toFixed(1)}°C 더워짐`;
   }
 
-  document.getElementById('metric-humidity').textContent = `습도 ${Math.round(m.humidity)}%`;
+  document.getElementById('metric-humidity').textContent = `${Math.round(m.humidity)}%`;
   document.getElementById('metric-ceiling-temp').textContent = `${m.comfortMin.toFixed(1)}° ~ ${m.comfortMax.toFixed(1)}°C`;
 
   document.getElementById('metric-uniformity').textContent = `${m.uniformity}%`;
-  document.getElementById('metric-deadzone').textContent = `바람 덜 닿는 곳 ${m.stagnantRatio}%`;
+  document.getElementById('metric-deadzone').textContent = `사각지대 ${m.stagnantRatio}%`;
 
   document.getElementById('metric-power-kw').textContent = `${solver.currentPowerKW.toFixed(2)} kW`;
   document.getElementById('metric-energy-kwh').textContent = `누적 ${solver.cumulativeKWh.toFixed(3)} kWh`;
 
-  // 쉬운 한줄 냉방 진단 카드 업데이트
+  // 미니멀 냉방 진단 카드 업데이트
   const adviceCard = document.getElementById('plain-advice-card');
   if (adviceCard && m.plainAdvice) {
     adviceCard.className = `plain-advice-card ${m.plainAdvice.tone || 'tip'}`;
-    document.getElementById('plain-advice-title').textContent = `💡 ${m.plainAdvice.title}`;
+    document.getElementById('plain-advice-title').textContent = m.plainAdvice.title;
     document.getElementById('plain-advice-detail').textContent = m.plainAdvice.detail;
 
     const ffBtn = document.getElementById('btn-advice-ff');
@@ -1628,16 +1628,16 @@ function updateAnalyticsUI() {
   banner.className = 'capacity-banner';
   if (m.capacityStatus === 'none') {
     banner.classList.add('under');
-    banner.textContent = `켜진 에어컨 없음 · 이 방 권장 냉방용량 약 ${m.recommendedWatts.toLocaleString()}W`;
+    banner.textContent = `가동 에어컨 없음 · 권장 용량 ${m.recommendedWatts.toLocaleString()}W`;
   } else if (m.capacityStatus === 'under') {
     banner.classList.add('under');
-    banner.textContent = `용량 부족 · 권장 ${m.recommendedWatts.toLocaleString()}W 대비 현재 ${m.installedWatts.toLocaleString()}W`;
+    banner.textContent = `용량 부족 · 권장 ${m.recommendedWatts.toLocaleString()}W / 설비 ${m.installedWatts.toLocaleString()}W`;
   } else if (m.capacityStatus === 'over') {
     banner.classList.add('over');
-    banner.textContent = `냉방 용량 넉넉함 · 권장 ${m.recommendedWatts.toLocaleString()}W 대비 현재 ${m.installedWatts.toLocaleString()}W`;
+    banner.textContent = `용량 여유 · 권장 ${m.recommendedWatts.toLocaleString()}W / 설비 ${m.installedWatts.toLocaleString()}W`;
   } else {
     banner.classList.add('adequate');
-    banner.textContent = `방 크기에 딱 맞는 용량 · 권장 ${m.recommendedWatts.toLocaleString()}W / 현재 ${m.installedWatts.toLocaleString()}W`;
+    banner.textContent = `적정 용량 · 권장 ${m.recommendedWatts.toLocaleString()}W / 설비 ${m.installedWatts.toLocaleString()}W`;
   }
 
   const occSec = document.getElementById('occupant-readings-section');
@@ -1650,12 +1650,12 @@ function updateAnalyticsUI() {
       .map((occ) => {
         const [r, g, b] = temperatureToRGB(occ.feltTemp);
         const status =
-          occ.feltTemp <= 25.5 ? '시원·쾌적' : occ.feltTemp <= 27.5 ? '보통' : '더움(바람 부족)';
+          occ.feltTemp <= 25.5 ? '쾌적' : occ.feltTemp <= 27.5 ? '보통' : '더움';
         return `
           <div class="occupant-row">
-            <span>${occ.name} (${status})</span>
+            <span>${occ.name} · ${status}</span>
             <span class="occupant-temp" style="color: rgb(${r},${g},${b});">
-              체감 ${occ.feltTemp.toFixed(1)}°C · ${occ.windSpeed.toFixed(1)}m/s
+              ${occ.feltTemp.toFixed(1)}°C · ${occ.windSpeed.toFixed(1)}m/s
             </span>
           </div>`;
       })
@@ -1676,7 +1676,7 @@ function drawCoolingCurveChart(targetTemp) {
   const hist = solver.history;
   const minY = 16;
   const maxY = 36;
-  const padL = 28;
+  const padL = 26;
   const padR = 8;
   const padT = 8;
   const padB = 16;
@@ -1685,9 +1685,9 @@ function drawCoolingCurveChart(targetTemp) {
 
   const yOf = (temp) => padT + (1 - clamp((temp - minY) / (maxY - minY), 0, 1)) * plotH;
 
-  ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
-  ctx.fillStyle = 'rgba(148, 163, 184, 0.65)';
-  ctx.font = '10px monospace';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.055)';
+  ctx.fillStyle = 'rgba(148, 163, 184, 0.55)';
+  ctx.font = '9.5px "JetBrains Mono", ui-monospace, monospace';
   ctx.lineWidth = 1;
   for (const tVal of [18, 24, 30, 35]) {
     const py = yOf(tVal);
@@ -1700,8 +1700,8 @@ function drawCoolingCurveChart(targetTemp) {
 
   const targetY = yOf(targetTemp);
   ctx.save();
-  ctx.setLineDash([4, 4]);
-  ctx.strokeStyle = 'rgba(45, 212, 191, 0.65)';
+  ctx.setLineDash([3, 3]);
+  ctx.strokeStyle = 'rgba(52, 211, 153, 0.5)';
   ctx.beginPath();
   ctx.moveTo(padL, targetY);
   ctx.lineTo(W - padR, targetY);
@@ -1712,20 +1712,46 @@ function drawCoolingCurveChart(targetTemp) {
   const tMin = hist[0].t;
   const tMax = Math.max(tMin + 10, hist[hist.length - 1].t);
 
-  ctx.strokeStyle = '#38bdf8';
-  ctx.lineWidth = 2;
+  const pts = hist.map((pt) => ({
+    x: padL + ((pt.t - tMin) / (tMax - tMin)) * plotW,
+    y: yOf(pt.comfortTemp),
+  }));
+
+  // 곡선 하단 소프트 그라데이션 영역
+  const areaGrad = ctx.createLinearGradient(0, padT, 0, padT + plotH);
+  areaGrad.addColorStop(0, 'rgba(56, 189, 248, 0.24)');
+  areaGrad.addColorStop(1, 'rgba(56, 189, 248, 0.0)');
+
   ctx.beginPath();
-  hist.forEach((pt, idx) => {
-    const px = padL + ((pt.t - tMin) / (tMax - tMin)) * plotW;
-    const py = yOf(pt.comfortTemp);
-    if (idx === 0) ctx.moveTo(px, py);
-    else ctx.lineTo(px, py);
+  ctx.moveTo(pts[0].x, padT + plotH);
+  pts.forEach((p) => ctx.lineTo(p.x, p.y));
+  ctx.lineTo(pts[pts.length - 1].x, padT + plotH);
+  ctx.closePath();
+  ctx.fillStyle = areaGrad;
+  ctx.fill();
+
+  // 메인 온도 곡선
+  ctx.strokeStyle = '#38bdf8';
+  ctx.lineWidth = 1.8;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  pts.forEach((p, idx) => {
+    if (idx === 0) ctx.moveTo(p.x, p.y);
+    else ctx.lineTo(p.x, p.y);
   });
   ctx.stroke();
 
-  ctx.fillStyle = 'rgba(148, 163, 184, 0.6)';
+  // 현재 시점 포인트 도트
+  const last = pts[pts.length - 1];
+  ctx.fillStyle = '#e0f2fe';
+  ctx.beginPath();
+  ctx.arc(last.x, last.y, 2.6, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = 'rgba(148, 163, 184, 0.5)';
   ctx.fillText(formatClock(tMin), padL, H - 2);
-  ctx.fillText(formatClock(tMax), W - 36, H - 2);
+  ctx.fillText(formatClock(tMax), W - 34, H - 2);
 }
 
 /* ===================== 모바일·안드로이드 바텀 시트 제어 ===================== */
@@ -1738,11 +1764,11 @@ function switchLeftTab(targetTab) {
     pane.classList.toggle('active', pane.id === `tab-pane-${targetTab}`);
   });
   const titleMap = {
-    room: '① 방 크기 · 천장 설계',
-    objects: '② 칸막이 · 가구 · 사람',
-    ac: '③ 상용 에어컨 선택',
-    env: '④ 환경 · 창문 · 더위',
-    list: '현재 배치 목록',
+    room: '공간 · 천장 설계',
+    objects: '구조 · 가구 · 재실자',
+    ac: '상용 에어컨 선택',
+    env: '실내외 환경 설정',
+    list: '배치 요소 목록',
   };
   document.getElementById('mobile-left-sheet-title').textContent =
     titleMap[targetTab] || '공간 설계';
@@ -1950,7 +1976,7 @@ function bindEvents() {
   const playBtn = document.getElementById('btn-play-pause');
   playBtn.addEventListener('click', () => {
     state.isPlaying = !state.isPlaying;
-    playBtn.textContent = state.isPlaying ? '⏸ 일시정지' : '▶ 냉방 시작';
+    playBtn.textContent = state.isPlaying ? '일시정지' : '냉방 시작';
   });
 
   document.getElementById('btn-reset-sim').addEventListener('click', () => {
@@ -2354,7 +2380,7 @@ function bindEvents() {
   advBtn.addEventListener('click', () => {
     state.advHudOpen = !state.advHudOpen;
     advBtn.classList.toggle('active', state.advHudOpen);
-    advBtn.textContent = state.advHudOpen ? '세부 옵션 ▴' : '세부 옵션 ▾';
+    advBtn.textContent = state.advHudOpen ? '옵션 ▴' : '옵션 ▾';
     document.getElementById('adv-hud-drawer').style.display = state.advHudOpen ? 'flex' : 'none';
   });
 

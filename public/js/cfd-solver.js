@@ -1441,7 +1441,7 @@ export class CoolingCFDSolver {
       plainAdvice = {
         tone: 'warn',
         title: '켜져 있는 에어컨이 없습니다',
-        detail: `'✨ 맞춤 에어컨 자동 배치' 버튼을 누르면 ${pyeong}평 공간에 알맞은 상용 모델을 골라 바로 놓아 드립니다.`,
+        detail: `'자동 추천' 버튼을 누르면 ${pyeong}평 공간에 알맞은 상용 모델을 골라 바로 배치합니다.`,
       };
     } else if (capacityStatus === 'under') {
       const needPyeong = Math.max(6, Math.round(recommendedWatts / 400));
@@ -1453,8 +1453,8 @@ export class CoolingCFDSolver {
     } else if (this.simTimeSec < 45 && comfortTemp > avgTarget + 3.0) {
       plainAdvice = {
         tone: 'tip',
-        title: '방 안으로 찬 바람이 퍼지기 시작했습니다',
-        detail: `기다리지 않고 결과를 바로 확인하려면 상단의 '⚡ 10분 후 결과' 버튼을 눌러 보세요.`,
+        title: '실내로 냉기가 순환하기 시작했습니다',
+        detail: `기다리지 않고 결과를 확인하려면 상단 '10분 후 결과' 버튼을 눌러 보세요.`,
       };
     } else if (
       hottestZone &&
@@ -1464,20 +1464,20 @@ export class CoolingCFDSolver {
     ) {
       plainAdvice = {
         tone: 'warn',
-        title: `${hottestZone.label} 구역(${hottestZone.temp.toFixed(1)}°C)에 바람이 덜 닿습니다`,
-        detail: `시원한 곳(${coolestZone.temp.toFixed(1)}°C)과 온도 차가 큽니다. 에어컨의 파란 '🎯 바람 과녁'을 ${hottestZone.label} 쪽으로 끌어당기거나 칸막이 위치를 조정해 보세요.`,
+        title: `${hottestZone.label} 구역(${hottestZone.temp.toFixed(1)}°C)에 기류가 덜 닿습니다`,
+        detail: `시원한 구역(${coolestZone.temp.toFixed(1)}°C)과 편차가 큽니다. 바닥의 '바람 조준' 핸들을 ${hottestZone.label} 쪽으로 끌거나 칸막이 위치를 조정해 보세요.`,
       };
     } else if (comfortTemp <= avgTarget + 1.3) {
       plainAdvice = {
         tone: 'good',
-        title: `방 전체가 시원하고 고르게 냉방되었습니다 (${comfortTemp.toFixed(1)}°C)`,
-        detail: `현재 에어컨 배치와 풍향이 이 공간 구조에 잘 맞습니다.`,
+        title: `공간 전체가 고르고 쾌적하게 냉방되었습니다 (${comfortTemp.toFixed(1)}°C)`,
+        detail: `현재 에어컨 배치와 토출 풍향이 공간 구조에 잘 맞습니다.`,
       };
     } else {
       plainAdvice = {
         tone: 'tip',
-        title: `희망 온도(${avgTarget.toFixed(0)}°C)를 향해 순조롭게 식는 중입니다`,
-        detail: `'⚡ 10분 후 결과'를 누르면 충분히 냉방된 뒤의 최종 온도 분포를 바로 볼 수 있습니다.`,
+        title: `희망 온도(${avgTarget.toFixed(0)}°C)를 향해 순조롭게 냉방 중입니다`,
+        detail: `'10분 후 결과'를 누르면 충분히 냉방된 뒤의 최종 온도 분포를 바로 볼 수 있습니다.`,
       };
     }
 

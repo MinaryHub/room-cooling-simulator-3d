@@ -19,13 +19,14 @@ function createRadialSpriteTexture() {
   const grad = ctx.createRadialGradient(
     size / 2,
     size / 2,
-    2,
+    1.5,
     size / 2,
     size / 2,
     size / 2
   );
   grad.addColorStop(0.0, 'rgba(255,255,255,1.0)');
-  grad.addColorStop(0.4, 'rgba(255,255,255,0.68)');
+  grad.addColorStop(0.32, 'rgba(255,255,255,0.62)');
+  grad.addColorStop(0.7, 'rgba(255,255,255,0.16)');
   grad.addColorStop(1.0, 'rgba(255,255,255,0.0)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
@@ -38,84 +39,169 @@ function createFloorTileTexture() {
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#1e2430';
+
+  // 매트 다크 포세린 스톤 베이스
+  ctx.fillStyle = '#181d27';
   ctx.fillRect(0, 0, size, size);
 
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.045)';
-  ctx.lineWidth = 2;
-  ctx.strokeRect(1, 1, size - 2, size - 2);
+  // 미세한 건축 석재 질감 그레인
+  for (let i = 0; i < 420; i++) {
+    const gx = (i * 73) % size;
+    const gy = (i * 137) % size;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.014)' : 'rgba(0,0,0,0.025)';
+    ctx.fillRect(gx, gy, 2, 2);
+  }
 
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.02)';
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(size / 2, 0);
-  ctx.lineTo(size / 2, size);
-  ctx.moveTo(0, size / 2);
-  ctx.lineTo(size, size / 2);
-  ctx.stroke();
+  // 절제된 헤어라인 타일 줄눈 (1m 단위)
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.03)';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(0.75, 0.75, size - 1.5, size - 1.5);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
   return tex;
 }
 
+/**
+ * 모서리가 부드럽게 라운딩된 건축·가전용 박스 지오메트리 생성
+ */
+function createRoundedBoxGeo(w, h, d, radius = 0.035) {
+  const r = Math.min(radius, w * 0.28, h * 0.28, d * 0.28);
+  const ew = Math.max(0.01, w - r * 0.6);
+  const eh = Math.max(0.01, h - r * 0.6);
+  const ed = Math.max(0.01, d - r * 1.2);
+  const hw = ew * 0.5;
+  const hh = eh * 0.5;
+  const cr = Math.min(r, hw * 0.85, hh * 0.85);
+
+  const shape = new THREE.Shape();
+  shape.moveTo(-hw + cr, -hh);
+  shape.lineTo(hw - cr, -hh);
+  shape.quadraticCurveTo(hw, -hh, hw, -hh + cr);
+  shape.lineTo(hw, hh - cr);
+  shape.quadraticCurveTo(hw, hh, hw - cr, hh);
+  shape.lineTo(-hw + cr, hh);
+  shape.quadraticCurveTo(-hw, hh, -hw, hh - cr);
+  shape.lineTo(-hw, -hh + cr);
+  shape.quadraticCurveTo(-hw, -hh, -hw + cr, -hh);
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: ed,
+    bevelEnabled: true,
+    bevelSegments: 3,
+    steps: 1,
+    bevelSize: r * 0.3,
+    bevelThickness: r * 0.3,
+    curveSegments: 6,
+  });
+  geo.center();
+  return geo;
+}
+
+/**
+ * 미니멀 다크 글래스 캡슐형 3D 배지 스프라이트 (컬러 박스 테두리 대신 절제된 헤어라인 + 상태 도트)
+ */
 function makeTextBadgeSprite(
   text,
-  bgColor = 'rgba(15, 23, 36, 0.88)',
-  borderColor = 'rgba(148, 163, 184, 0.45)',
+  bgColor = 'rgba(11, 15, 23, 0.84)',
+  borderColor = 'rgba(255, 255, 255, 0.16)',
   textColor = '#f1f5f9',
-  scaleW = 1.08,
-  scaleH = 0.34
+  scaleW = 1.0,
+  scaleH = 0.28,
+  dotColor = null
 ) {
   const canvas = document.createElement('canvas');
-  canvas.width = 340;
-  canvas.height = 104;
+  canvas.width = 256;
+  canvas.height = 96;
   const tex = new THREE.CanvasTexture(canvas);
   tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
   const mat = new THREE.SpriteMaterial({
     map: tex,
     transparent: true,
     depthTest: false,
   });
   const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(scaleW, scaleH, 1);
+  const targetH = Math.max(0.22, scaleH * 1.15);
+  sprite.scale.set(scaleW, targetH, 1);
   sprite.renderOrder = 25;
 
   sprite.userData.updateText = (
     newText,
     newBg = bgColor,
     newBorder = borderColor,
-    newColor = textColor
+    newColor = textColor,
+    newDot = dotColor
   ) => {
-    if (sprite.userData.lastKey === `${newText}|${newBg}`) return;
-    sprite.userData.lastKey = `${newText}|${newBg}`;
+    const cacheKey = `${newText}|${newBg}|${newBorder}|${newColor}|${newDot || ''}`;
+    if (sprite.userData.lastKey === cacheKey) return;
+    sprite.userData.lastKey = cacheKey;
+
+    const measureCtx = canvas.getContext('2d');
+    const fontStr =
+      '600 34px "Pretendard Variable", "Pretendard", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    measureCtx.font = fontStr;
+    const textWidth = measureCtx.measureText(newText).width;
+    const dotSpace = newDot ? 30 : 0;
+    const pillH = 74;
+    const pillW = Math.max(128, Math.ceil(textWidth + dotSpace + 52));
+    const nextW = pillW + 20;
+    const nextH = 94;
+
+    if (canvas.width !== nextW || canvas.height !== nextH) {
+      canvas.width = nextW;
+      canvas.height = nextH;
+      tex.dispose();
+    }
+
     const ctx = canvas.getContext('2d');
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    const pad = 10;
-    const w = canvas.width - pad * 2;
-    const h = canvas.height - pad * 2;
-    const r = 20;
+    const px = 10;
+    const py = (canvas.height - pillH) * 0.5;
+    const r = pillH * 0.5;
 
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.36)';
+    ctx.shadowBlur = 8;
+    ctx.shadowOffsetY = 2;
     ctx.fillStyle = newBg;
-    ctx.strokeStyle = newBorder;
-    ctx.lineWidth = 3;
     ctx.beginPath();
-    ctx.roundRect(pad, pad, w, h, r);
+    ctx.roundRect(px, py, pillW, pillH, r);
     ctx.fill();
+    ctx.restore();
+
+    ctx.strokeStyle = newBorder;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(px, py, pillW, pillH, r);
     ctx.stroke();
 
+    const centerY = canvas.height * 0.5 + 1;
+    let textCenterX = canvas.width * 0.5;
+
+    if (newDot) {
+      const dotX = px + 26;
+      ctx.fillStyle = newDot;
+      ctx.beginPath();
+      ctx.arc(dotX, canvas.height * 0.5, 7.5, 0, Math.PI * 2);
+      ctx.fill();
+      textCenterX = px + 38 + (pillW - 54) * 0.5;
+    }
+
     ctx.fillStyle = newColor;
-    ctx.font =
-      '600 28px "Pretendard", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.font = fontStr;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(newText, canvas.width / 2, canvas.height / 2 + 1);
+    ctx.fillText(newText, textCenterX, centerY);
+
+    sprite.scale.set((canvas.width / canvas.height) * targetH, targetH, 1);
     tex.needsUpdate = true;
   };
 
-  sprite.userData.updateText(text);
+  sprite.userData.updateText(text, bgColor, borderColor, textColor, dotColor);
   return sprite;
 }
 
@@ -126,33 +212,35 @@ export class RoomCoolingScene3D {
     this.callbacks = callbacks;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color('#0e131a');
+    this.scene.background = null;
 
     const w = Math.max(300, container.clientWidth);
     const h = Math.max(300, container.clientHeight);
-    this.camera = new THREE.PerspectiveCamera(44, w / h, 0.1, 160);
-    this.camera.position.set(7.5, 6.8, 8.6);
+    this.camera = new THREE.PerspectiveCamera(41, w / h, 0.1, 160);
+    this.camera.position.set(7.6, 6.7, 8.8);
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
+      alpha: true,
       powerPreference: 'high-performance',
     });
+    this.renderer.setClearColor(0x000000, 0);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(w, h);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.12;
     this.renderer.domElement.style.touchAction = 'none';
     container.appendChild(this.renderer.domElement);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
-    this.controls.dampingFactor = 0.07;
-    this.controls.maxPolarAngle = Math.PI * 0.54;
+    this.controls.dampingFactor = 0.065;
+    this.controls.maxPolarAngle = Math.PI * 0.53;
     this.controls.minDistance = 2.0;
     this.controls.maxDistance = 45;
-    this.controls.target.set(0, 1.2, 0);
+    this.controls.target.set(0, 1.15, 0);
 
     this._setupLights();
 
@@ -209,7 +297,7 @@ export class RoomCoolingScene3D {
       volume: false,
       volumeHotOnly: false,
       vectors: false,
-      ceiling: true,
+      ceiling: false,
       rulers: true,
     };
 
@@ -221,29 +309,35 @@ export class RoomCoolingScene3D {
   }
 
   _setupLights() {
-    const hemi = new THREE.HemisphereLight('#dce8f7', '#1e293b', 1.08);
+    // 3점 건축 스튜디오 라이팅 (따뜻한 키 라이트 + 스카이 앰비언트 + 소프트 림 라이트)
+    const hemi = new THREE.HemisphereLight('#e2ecf8', '#141b26', 1.05);
     this.scene.add(hemi);
 
-    const dir = new THREE.DirectionalLight('#f8fafc', 1.25);
-    dir.position.set(8, 16, 10);
-    dir.castShadow = true;
-    dir.shadow.mapSize.set(1024, 1024);
-    dir.shadow.camera.near = 1;
-    dir.shadow.camera.far = 50;
-    dir.shadow.camera.left = -14;
-    dir.shadow.camera.right = 14;
-    dir.shadow.camera.top = 14;
-    dir.shadow.camera.bottom = -14;
-    dir.shadow.bias = -0.0008;
-    this.scene.add(dir);
+    const keyLight = new THREE.DirectionalLight('#fffdf8', 1.38);
+    keyLight.position.set(9.5, 17.5, 11.5);
+    keyLight.castShadow = true;
+    keyLight.shadow.mapSize.set(2048, 2048);
+    keyLight.shadow.camera.near = 1;
+    keyLight.shadow.camera.far = 52;
+    keyLight.shadow.camera.left = -15;
+    keyLight.shadow.camera.right = 15;
+    keyLight.shadow.camera.top = 15;
+    keyLight.shadow.camera.bottom = -15;
+    keyLight.shadow.bias = -0.0005;
+    keyLight.shadow.normalBias = 0.015;
+    this.scene.add(keyLight);
 
-    const fill = new THREE.DirectionalLight('#7dd3fc', 0.35);
-    fill.position.set(-9, 6, -7);
-    this.scene.add(fill);
+    const rimLight = new THREE.DirectionalLight('#93c5fd', 0.42);
+    rimLight.position.set(-10, 8, -9);
+    this.scene.add(rimLight);
+
+    const bounceLight = new THREE.DirectionalLight('#fde68a', 0.14);
+    bounceLight.position.set(-4, 3, 10);
+    this.scene.add(bounceLight);
   }
 
   _initParticles() {
-    this.particleCount = 2300;
+    this.particleCount = 2200;
     this.particlePos = new Float32Array(this.particleCount * 3);
     this.particleCol = new Float32Array(this.particleCount * 3);
     this.particleAge = new Float32Array(this.particleCount);
@@ -251,7 +345,7 @@ export class RoomCoolingScene3D {
 
     for (let i = 0; i < this.particleCount; i++) {
       this.particleAge[i] = Math.random() * 4;
-      this.particleMaxAge[i] = 2.4 + Math.random() * 3.2;
+      this.particleMaxAge[i] = 2.5 + Math.random() * 3.2;
     }
 
     const geo = new THREE.BufferGeometry();
@@ -259,11 +353,11 @@ export class RoomCoolingScene3D {
     geo.setAttribute('color', new THREE.BufferAttribute(this.particleCol, 3));
 
     const mat = new THREE.PointsMaterial({
-      size: 0.13,
+      size: 0.095,
       map: this.spriteTex,
       vertexColors: true,
       transparent: true,
-      opacity: 0.84,
+      opacity: 0.82,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
@@ -274,9 +368,10 @@ export class RoomCoolingScene3D {
   }
 
   _initSlicePlanes() {
+    // 고해상도 180x180 소프트 열화상 필드 (외곽 파란 테두리 박스 제거)
     this.sliceYCanvas = document.createElement('canvas');
-    this.sliceYCanvas.width = 120;
-    this.sliceYCanvas.height = 120;
+    this.sliceYCanvas.width = 180;
+    this.sliceYCanvas.height = 180;
     this.sliceYTex = new THREE.CanvasTexture(this.sliceYCanvas);
     this.sliceYTex.minFilter = THREE.LinearFilter;
     this.sliceYTex.magFilter = THREE.LinearFilter;
@@ -284,24 +379,18 @@ export class RoomCoolingScene3D {
     const matY = new THREE.MeshBasicMaterial({
       map: this.sliceYTex,
       transparent: true,
-      opacity: 0.64,
+      opacity: 0.56,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
     this.sliceYMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), matY);
     this.sliceYMesh.rotation.x = -Math.PI / 2;
     this.sliceYMesh.renderOrder = 6;
-
-    const borderY = new THREE.LineSegments(
-      new THREE.EdgesGeometry(new THREE.PlaneGeometry(1, 1)),
-      new THREE.LineBasicMaterial({ color: '#38bdf8', transparent: true, opacity: 0.65 })
-    );
-    this.sliceYMesh.add(borderY);
     this.visualsGroup.add(this.sliceYMesh);
 
     this.sliceVCanvas = document.createElement('canvas');
-    this.sliceVCanvas.width = 112;
-    this.sliceVCanvas.height = 84;
+    this.sliceVCanvas.width = 160;
+    this.sliceVCanvas.height = 112;
     this.sliceVTex = new THREE.CanvasTexture(this.sliceVCanvas);
     this.sliceVTex.minFilter = THREE.LinearFilter;
     this.sliceVTex.magFilter = THREE.LinearFilter;
@@ -309,7 +398,7 @@ export class RoomCoolingScene3D {
     const matV = new THREE.MeshBasicMaterial({
       map: this.sliceVTex,
       transparent: true,
-      opacity: 0.65,
+      opacity: 0.62,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
@@ -319,7 +408,7 @@ export class RoomCoolingScene3D {
 
     const borderV = new THREE.LineSegments(
       new THREE.EdgesGeometry(new THREE.PlaneGeometry(1, 1)),
-      new THREE.LineBasicMaterial({ color: '#f59e0b', transparent: true, opacity: 0.78 })
+      new THREE.LineBasicMaterial({ color: '#e2e8f0', transparent: true, opacity: 0.35 })
     );
     this.sliceVMesh.add(borderV);
     this.visualsGroup.add(this.sliceVMesh);
@@ -337,11 +426,11 @@ export class RoomCoolingScene3D {
     volGeo.setDrawRange(0, 0);
 
     const volMat = new THREE.PointsMaterial({
-      size: 0.45,
+      size: 0.42,
       map: this.spriteTex,
       vertexColors: true,
       transparent: true,
-      opacity: 0.34,
+      opacity: 0.32,
       depthWrite: false,
     });
     this.volumePoints = new THREE.Points(volGeo, volMat);
@@ -349,12 +438,12 @@ export class RoomCoolingScene3D {
     this.volumePoints.frustumCulled = false;
     this.visualsGroup.add(this.volumePoints);
 
-    const coneGeo = new THREE.ConeGeometry(0.045, 0.22, 6);
+    const coneGeo = new THREE.ConeGeometry(0.036, 0.2, 8);
     coneGeo.rotateX(Math.PI / 2);
     const coneMat = new THREE.MeshBasicMaterial({
       color: '#ffffff',
       transparent: true,
-      opacity: 0.78,
+      opacity: 0.72,
     });
     this.maxVectors = 1600;
     this.vectorInstanced = new THREE.InstancedMesh(coneGeo, coneMat, this.maxVectors);
@@ -371,31 +460,46 @@ export class RoomCoolingScene3D {
     this.probeGroup.visible = false;
 
     const stem = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.014, 0.014, 1.1, 8),
-      new THREE.MeshBasicMaterial({ color: '#38bdf8', transparent: true, opacity: 0.75 })
+      new THREE.CylinderGeometry(0.01, 0.01, 1.08, 10),
+      new THREE.MeshBasicMaterial({ color: '#e2e8f0', transparent: true, opacity: 0.65 })
     );
-    stem.position.y = 0.55;
-    const sphere = new THREE.Mesh(
-      new THREE.SphereGeometry(0.075, 16, 16),
-      new THREE.MeshStandardMaterial({
+    stem.position.y = 0.54;
+
+    const baseRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.09, 0.12, 24),
+      new THREE.MeshBasicMaterial({
         color: '#38bdf8',
-        emissive: '#0284c7',
-        emissiveIntensity: 0.7,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.7,
       })
     );
-    sphere.position.y = 1.1;
+    baseRing.rotation.x = -Math.PI / 2;
+    baseRing.position.y = 0.01;
+
+    const sphere = new THREE.Mesh(
+      new THREE.SphereGeometry(0.055, 18, 18),
+      new THREE.MeshStandardMaterial({
+        color: '#f8fafc',
+        emissive: '#38bdf8',
+        emissiveIntensity: 0.75,
+        roughness: 0.2,
+      })
+    );
+    sphere.position.y = 1.08;
 
     this.probeBadge = makeTextBadgeSprite(
-      '측정 25.0°C',
-      'rgba(12, 20, 33, 0.94)',
-      '#38bdf8',
-      '#e0f2fe',
-      1.35,
-      0.42
+      '25.0°C · 0.00m/s',
+      'rgba(10, 15, 24, 0.88)',
+      'rgba(255, 255, 255, 0.18)',
+      '#f8fafc',
+      1.26,
+      0.31,
+      '#38bdf8'
     );
-    this.probeBadge.position.y = 1.48;
+    this.probeBadge.position.y = 1.42;
 
-    this.probeGroup.add(stem, sphere, this.probeBadge);
+    this.probeGroup.add(baseRing, stem, sphere, this.probeBadge);
     this.visualsGroup.add(this.probeGroup);
     this.probePos = { x: 2.0, y: 1.1, z: 2.0, active: false };
   }
@@ -465,8 +569,8 @@ export class RoomCoolingScene3D {
     this.floorTexture.repeat.set(W, D);
     const floorMat = new THREE.MeshStandardMaterial({
       map: this.floorTexture,
-      roughness: 0.78,
-      metalness: 0.08,
+      roughness: 0.76,
+      metalness: 0.06,
     });
 
     const shape = new THREE.Shape();
@@ -500,15 +604,27 @@ export class RoomCoolingScene3D {
     floorMesh.receiveShadow = true;
     this.structureGroup.add(floorMesh);
 
-    const slabGeo = new THREE.ExtrudeGeometry(shape, { depth: 0.08, bevelEnabled: false });
+    // 건축 모형 스타일 다단 베이스 슬래브 (Plinth)
+    const slabGeo = new THREE.ExtrudeGeometry(shape, {
+      depth: 0.12,
+      bevelEnabled: true,
+      bevelThickness: 0.012,
+      bevelSize: 0.012,
+      bevelSegments: 2,
+    });
     slabGeo.rotateX(Math.PI / 2);
     const slabMesh = new THREE.Mesh(
       slabGeo,
-      new THREE.MeshStandardMaterial({ color: '#141922', roughness: 0.9 })
+      new THREE.MeshStandardMaterial({
+        color: '#10141d',
+        roughness: 0.88,
+        metalness: 0.1,
+      })
     );
-    slabMesh.position.y = -0.005;
+    slabMesh.position.y = -0.013;
     this.structureGroup.add(slabMesh);
 
+    // 천장 슬래브 및 은은한 천장 격자 (기본 숨김, 옵션에서 토글 가능)
     const ceilingTint =
       room.roofLoad === 'panel'
         ? '#7c2d12'
@@ -521,7 +637,7 @@ export class RoomCoolingScene3D {
     const ceilMat = new THREE.MeshStandardMaterial({
       color: ceilingTint,
       transparent: true,
-      opacity: 0.1,
+      opacity: 0.07,
       side: THREE.DoubleSide,
       depthWrite: false,
       roughness: 0.7,
@@ -543,31 +659,38 @@ export class RoomCoolingScene3D {
     }
     const ceilGrid = new THREE.LineSegments(
       new THREE.BufferGeometry().setFromPoints(ceilGridPts),
-      new THREE.LineBasicMaterial({ color: '#38bdf8', transparent: true, opacity: 0.2 })
+      new THREE.LineBasicMaterial({ color: '#94a3b8', transparent: true, opacity: 0.11 })
     );
     this.ceilingPlaneGroup.add(ceilGrid);
 
-    const gridPts = [];
-    for (let x = 0; x <= W + 0.001; x += 1.0) {
-      if (x > W) break;
-      const zStart = isL && x > W - cw + 0.001 ? cd : 0;
-      gridPts.push(new THREE.Vector3(x, 0.004, zStart), new THREE.Vector3(x, 0.004, D));
-    }
-    for (let z = 0; z <= D + 0.001; z += 1.0) {
-      if (z > D) break;
-      const xEnd = isL && z < cd - 0.001 ? W - cw : W;
-      gridPts.push(new THREE.Vector3(0, 0.004, z), new THREE.Vector3(xEnd, 0.004, z));
-    }
-    gridPts.push(new THREE.Vector3(-0.14, 0, 0), new THREE.Vector3(-0.14, H, 0));
-    for (let yTick = 0.5; yTick <= H + 0.001; yTick += 0.5) {
-      gridPts.push(new THREE.Vector3(-0.24, yTick, 0), new THREE.Vector3(-0.04, yTick, 0));
+    // 실내를 어지럽히지 않는 깔끔한 외곽 건축 CAD 치수선
+    const dimPts = [];
+    const dimOff = 0.26;
+    // 가로(W) 외곽 치수선 (전면 바닥 바깥)
+    dimPts.push(new THREE.Vector3(0, 0.01, D + dimOff), new THREE.Vector3(W, 0.01, D + dimOff));
+    dimPts.push(new THREE.Vector3(0, 0.01, D + 0.08), new THREE.Vector3(0, 0.01, D + dimOff + 0.08));
+    dimPts.push(new THREE.Vector3(W, 0.01, D + 0.08), new THREE.Vector3(W, 0.01, D + dimOff + 0.08));
+
+    // 세로(D) 외곽 치수선 (좌측 바닥 바깥)
+    dimPts.push(new THREE.Vector3(-dimOff, 0.01, 0), new THREE.Vector3(-dimOff, 0.01, D));
+    dimPts.push(new THREE.Vector3(-0.08, 0.01, 0), new THREE.Vector3(-dimOff - 0.08, 0.01, 0));
+    dimPts.push(new THREE.Vector3(-0.08, 0.01, D), new THREE.Vector3(-dimOff - 0.08, 0.01, D));
+
+    // 천장고(H) 수직 스케일 바
+    dimPts.push(new THREE.Vector3(-dimOff, 0, 0), new THREE.Vector3(-dimOff, H, 0));
+    dimPts.push(new THREE.Vector3(-dimOff - 0.08, H, 0), new THREE.Vector3(-0.08, H, 0));
+    for (let yTick = 1.0; yTick < H - 0.15; yTick += 1.0) {
+      dimPts.push(
+        new THREE.Vector3(-dimOff - 0.05, yTick, 0),
+        new THREE.Vector3(-dimOff + 0.05, yTick, 0)
+      );
     }
 
-    const gridLines = new THREE.LineSegments(
-      new THREE.BufferGeometry().setFromPoints(gridPts),
-      new THREE.LineBasicMaterial({ color: '#64748b', transparent: true, opacity: 0.26 })
+    const dimLines = new THREE.LineSegments(
+      new THREE.BufferGeometry().setFromPoints(dimPts),
+      new THREE.LineBasicMaterial({ color: '#94a3b8', transparent: true, opacity: 0.32 })
     );
-    this.rulersGroup.add(gridLines);
+    this.rulersGroup.add(dimLines);
 
     const wallSegments = !isL
       ? [
@@ -586,6 +709,7 @@ export class RoomCoolingScene3D {
         ];
 
     this.wallSegments = wallSegments;
+    const wallThick = 0.095;
 
     for (const seg of wallSegments) {
       const len = Math.hypot(seg.x2 - seg.x1, seg.z2 - seg.z1);
@@ -594,78 +718,111 @@ export class RoomCoolingScene3D {
       const angle = Math.atan2(seg.z2 - seg.z1, seg.x2 - seg.x1);
 
       const wallMat = new THREE.MeshStandardMaterial({
-        color: '#273142',
-        roughness: 0.85,
-        metalness: 0.05,
+        color: '#252d3a',
+        roughness: 0.82,
+        metalness: 0.04,
         transparent: true,
-        opacity: 0.86,
+        opacity: 0.9,
       });
 
-      const wallGeo = new THREE.BoxGeometry(len, H, 0.08);
+      const wallGeo = new THREE.BoxGeometry(len + wallThick * 0.5, H, wallThick);
       const wallMesh = new THREE.Mesh(wallGeo, wallMat);
-      wallMesh.position.set(cx - seg.nx * 0.04, H * 0.5, cz - seg.nz * 0.04);
+      wallMesh.position.set(
+        cx - seg.nx * (wallThick * 0.5),
+        H * 0.5,
+        cz - seg.nz * (wallThick * 0.5)
+      );
       wallMesh.rotation.y = -angle;
       wallMesh.receiveShadow = true;
 
-      const edgeLine = new THREE.LineSegments(
-        new THREE.EdgesGeometry(wallGeo),
-        new THREE.LineBasicMaterial({ color: '#475569', transparent: true, opacity: 0.42 })
+      // 상단 코핑(벽체 상부 단면 마감)과 하단 걸레받이 몰딩으로 세련된 건축 디테일 표현
+      const copingMat = new THREE.MeshStandardMaterial({
+        color: '#394457',
+        roughness: 0.65,
+        transparent: true,
+        opacity: 0.9,
+      });
+      const copingMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(len + wallThick * 0.52, 0.018, wallThick * 1.04),
+        copingMat
       );
-      wallMesh.add(edgeLine);
+      copingMesh.position.y = H * 0.5 + 0.004;
+      wallMesh.add(copingMesh);
+
+      const baseMat = new THREE.MeshStandardMaterial({
+        color: '#161b24',
+        roughness: 0.7,
+        transparent: true,
+        opacity: 0.85,
+      });
+      const baseboard = new THREE.Mesh(
+        new THREE.BoxGeometry(len, 0.065, 0.016),
+        baseMat
+      );
+      baseboard.position.set(0, -H * 0.5 + 0.033, wallThick * 0.5 + 0.004);
+      wallMesh.add(baseboard);
+
       this.structureGroup.add(wallMesh);
 
       let windowMesh = null;
       if (room.windowWall && room.windowWall === seg.tag && len > 1.4) {
-        const winW = Math.min(len * 0.62, 3.8);
-        const winH = Math.min(H * 0.56, 1.8);
+        const winW = Math.min(len * 0.6, 3.6);
+        const winH = Math.min(H * 0.54, 1.75);
         const winMat = new THREE.MeshStandardMaterial({
-          color: '#fbbf24',
+          color: '#fcd34d',
           emissive: '#f59e0b',
-          emissiveIntensity: 0.35,
+          emissiveIntensity: 0.28,
           transparent: true,
-          opacity: 0.32,
-          roughness: 0.2,
+          opacity: 0.28,
+          roughness: 0.15,
         });
-        windowMesh = new THREE.Mesh(new THREE.BoxGeometry(winW, winH, 0.1), winMat);
-        windowMesh.position.set(0, 0.12, 0);
+        windowMesh = new THREE.Mesh(new THREE.BoxGeometry(winW, winH, wallThick * 1.12), winMat);
+        windowMesh.position.set(0, 0.1, 0);
         wallMesh.add(windowMesh);
       }
 
       this.cutawayWalls.push({
         mesh: wallMesh,
+        copingMesh,
+        baseboard,
         windowMesh,
         normal: new THREE.Vector3(seg.nx, 0, seg.nz),
       });
     }
 
-    const wLabel = makeTextBadgeSprite(`가로 ${W.toFixed(1)}m`);
-    wLabel.position.set(W * 0.5, 0.16, D + 0.42);
+    // 절제된 미니멀 치수 캡슐 라벨
+    const dimBg = 'rgba(11, 15, 23, 0.74)';
+    const dimBorder = 'rgba(255, 255, 255, 0.11)';
+    const dimTxt = '#cbd5e1';
 
-    const dLabel = makeTextBadgeSprite(`세로 ${D.toFixed(1)}m`);
-    dLabel.position.set(-0.52, 0.16, D * 0.5);
+    const wLabel = makeTextBadgeSprite(`${W.toFixed(1)} m`, dimBg, dimBorder, dimTxt, 0.76, 0.23);
+    wLabel.position.set(W * 0.5, 0.08, D + 0.46);
+
+    const dLabel = makeTextBadgeSprite(`${D.toFixed(1)} m`, dimBg, dimBorder, dimTxt, 0.76, 0.23);
+    dLabel.position.set(-0.5, 0.08, D * 0.5);
 
     const hLabel = makeTextBadgeSprite(
-      `천장고 ${H.toFixed(2)}m`,
-      'rgba(10, 28, 44, 0.92)',
-      'rgba(56, 189, 248, 0.65)',
-      '#e0f2fe',
-      1.2,
-      0.36
+      `H ${H.toFixed(2)} m`,
+      dimBg,
+      'rgba(148, 163, 184, 0.22)',
+      '#e2e8f0',
+      0.88,
+      0.24
     );
-    hLabel.position.set(-0.52, H, 0.0);
+    hLabel.position.set(-0.48, H, 0.0);
 
     this.rulersGroup.add(wLabel, dLabel, hLabel);
 
     if (isL) {
       const cutLabel = makeTextBadgeSprite(
         `제외 ${cw.toFixed(1)}×${cd.toFixed(1)}m`,
-        'rgba(30, 41, 59, 0.85)',
-        'rgba(245, 158, 11, 0.5)',
-        '#fde68a',
-        1.25,
-        0.34
+        dimBg,
+        dimBorder,
+        '#94a3b8',
+        1.02,
+        0.24
       );
-      cutLabel.position.set(W - cw * 0.5, 0.16, cd * 0.5);
+      cutLabel.position.set(W - cw * 0.5, 0.1, cd * 0.5);
       this.rulersGroup.add(cutLabel);
     }
   }
@@ -730,16 +887,16 @@ export class RoomCoolingScene3D {
     root.rotation.y = ((Number(ac.rotation) || 0) * Math.PI) / 180;
 
     const bodyMat = new THREE.MeshStandardMaterial({
-      color: spec.bodyColor || '#f1f5f9',
-      roughness: 0.35,
-      metalness: 0.12,
+      color: spec.bodyColor || '#f4f6f9',
+      roughness: 0.24,
+      metalness: 0.06,
     });
     const darkMat = new THREE.MeshStandardMaterial({
-      color: spec.accentColor || '#1e293b',
-      roughness: 0.5,
-      metalness: 0.3,
+      color: spec.accentColor || '#1e2633',
+      roughness: 0.42,
+      metalness: 0.28,
     });
-    const glowColor = ac.enabled ? '#0ea5e9' : '#475569';
+    const glowColor = ac.enabled ? '#38bdf8' : '#475569';
     const ledMat = new THREE.MeshBasicMaterial({ color: glowColor });
 
     const isCeilingFamily =
@@ -749,13 +906,13 @@ export class RoomCoolingScene3D {
     if (isCeilingFamily && dropGap > 0.04) {
       const rodMat = new THREE.MeshStandardMaterial({
         color: '#94a3b8',
-        metalness: 0.75,
-        roughness: 0.25,
+        metalness: 0.78,
+        roughness: 0.22,
       });
-      for (const rx of [-w * 0.36, w * 0.36]) {
+      for (const rx of [-w * 0.35, w * 0.35]) {
         for (const rz of [-d * 0.32, d * 0.32]) {
           const rod = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.012, 0.012, dropGap, 8),
+            new THREE.CylinderGeometry(0.009, 0.009, dropGap, 10),
             rodMat
           );
           rod.position.set(rx, h + dropGap * 0.5, rz);
@@ -766,16 +923,24 @@ export class RoomCoolingScene3D {
 
     if (spec.jetMode === 'ceiling-360') {
       const radius = w * 0.5;
-      const bezel = new THREE.Mesh(
-        new THREE.CylinderGeometry(radius, radius, h, 36),
+      const plate = new THREE.Mesh(
+        createRoundedBoxGeo(w * 1.04, h * 0.55, d * 1.04, 0.04),
         bodyMat
       );
-      bezel.position.y = h * 0.5;
+      plate.position.y = h * 0.72;
+      plate.castShadow = true;
+      root.add(plate);
+
+      const bezel = new THREE.Mesh(
+        new THREE.CylinderGeometry(radius * 0.92, radius * 0.95, h * 0.72, 42),
+        bodyMat
+      );
+      bezel.position.y = h * 0.36;
       bezel.castShadow = true;
       root.add(bezel);
 
       const ringOuter = new THREE.Mesh(
-        new THREE.RingGeometry(radius * 0.68, radius * 0.84, 36),
+        new THREE.RingGeometry(radius * 0.68, radius * 0.79, 42),
         ledMat
       );
       ringOuter.rotation.x = Math.PI / 2;
@@ -783,247 +948,262 @@ export class RoomCoolingScene3D {
       root.add(ringOuter);
 
       const centerCore = new THREE.Mesh(
-        new THREE.CylinderGeometry(radius * 0.52, radius * 0.52, 0.02, 32),
-        darkMat
+        new THREE.CylinderGeometry(radius * 0.58, radius * 0.58, 0.018, 36),
+        bodyMat
       );
-      centerCore.position.y = 0.005;
+      centerCore.position.y = 0.002;
       root.add(centerCore);
     } else if (spec.mountType === 'ceiling') {
-      const panel = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), bodyMat);
+      const panel = new THREE.Mesh(createRoundedBoxGeo(w, h, d, 0.03), bodyMat);
       panel.position.y = h * 0.5;
       panel.castShadow = true;
       root.add(panel);
 
       const intake = new THREE.Mesh(
-        new THREE.BoxGeometry(w * 0.58, 0.015, d * 0.52),
+        new THREE.BoxGeometry(w * 0.56, 0.012, d * 0.52),
         darkMat
       );
-      intake.position.y = 0.005;
+      intake.position.y = 0.004;
       root.add(intake);
 
       if (spec.jetMode === 'ceiling-4way') {
         const offsets = [
-          [0, d * 0.38, w * 0.62, 0.04],
-          [0, -d * 0.38, w * 0.62, 0.04],
-          [w * 0.38, 0, 0.04, d * 0.62],
-          [-w * 0.38, 0, 0.04, d * 0.62],
+          [0, d * 0.37, w * 0.6, 0.028],
+          [0, -d * 0.37, w * 0.6, 0.028],
+          [w * 0.37, 0, 0.028, d * 0.6],
+          [-w * 0.37, 0, 0.028, d * 0.6],
         ];
         for (const [ox, oz, sw, sd] of offsets) {
-          const slot = new THREE.Mesh(new THREE.BoxGeometry(sw, 0.02, sd), ledMat);
-          slot.position.set(ox, 0.004, oz);
+          const slot = new THREE.Mesh(new THREE.BoxGeometry(sw, 0.016, sd), ledMat);
+          slot.position.set(ox, 0.003, oz);
           root.add(slot);
         }
       } else if (spec.jetMode === 'ceiling-2way') {
-        for (const oz of [-d * 0.38, d * 0.38]) {
+        for (const oz of [-d * 0.37, d * 0.37]) {
           const slot = new THREE.Mesh(
-            new THREE.BoxGeometry(w * 0.76, 0.022, 0.045),
+            new THREE.BoxGeometry(w * 0.74, 0.018, 0.032),
             ledMat
           );
-          slot.position.set(0, 0.004, oz);
+          slot.position.set(0, 0.003, oz);
           root.add(slot);
         }
       } else {
         const slot = new THREE.Mesh(
-          new THREE.BoxGeometry(w * 0.78, 0.022, 0.05),
+          new THREE.BoxGeometry(w * 0.76, 0.018, 0.036),
           ledMat
         );
-        slot.position.set(0, 0.004, d * 0.33);
+        slot.position.set(0, 0.003, d * 0.33);
         root.add(slot);
       }
     } else if (spec.jetMode === 'portable') {
-      const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), bodyMat);
+      const body = new THREE.Mesh(createRoundedBoxGeo(w, h, d, 0.045), bodyMat);
       body.position.y = h * 0.5;
       body.castShadow = true;
       root.add(body);
 
       const topVent = new THREE.Mesh(
-        new THREE.BoxGeometry(w * 0.76, 0.05, d * 0.36),
-        ledMat
-      );
-      topVent.position.set(0, h + 0.01, d * 0.16);
-      topVent.rotation.x = 0.25;
-      root.add(topVent);
-
-      const hose = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.065, 0.065, 0.38, 12),
+        new THREE.BoxGeometry(w * 0.72, 0.032, d * 0.32),
         darkMat
       );
-      hose.rotation.x = Math.PI / 3;
-      hose.position.set(0, h * 0.65, -d * 0.55);
-      root.add(hose);
+      topVent.position.set(0, h + 0.005, d * 0.14);
+      topVent.rotation.x = 0.2;
+      root.add(topVent);
+
+      const ledLine = new THREE.Mesh(
+        new THREE.BoxGeometry(w * 0.35, 0.012, 0.015),
+        ledMat
+      );
+      ledLine.position.set(0, h * 0.88, d * 0.5 + 0.004);
+      root.add(ledLine);
     } else if (spec.mountType === 'floor') {
-      const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), bodyMat);
-      body.position.y = h * 0.5;
+      // 세련된 타워형 스탠드 에어컨 조형 (라운드 바디 + 슬림 플린스 베이스)
+      const body = new THREE.Mesh(createRoundedBoxGeo(w, h - 0.03, d, 0.042), bodyMat);
+      body.position.y = (h - 0.03) * 0.5 + 0.03;
       body.castShadow = true;
       body.receiveShadow = true;
       root.add(body);
 
       const base = new THREE.Mesh(
-        new THREE.BoxGeometry(w * 1.06, 0.04, d * 1.06),
+        createRoundedBoxGeo(w * 1.03, 0.032, d * 1.03, 0.012),
         darkMat
       );
-      base.position.y = 0.02;
+      base.position.y = 0.016;
       root.add(base);
 
       if (spec.jetMode === 'triple-jet') {
-        for (const py of [h * 0.6, h * 0.75, h * 0.9]) {
-          const ring = new THREE.Mesh(
-            new THREE.CylinderGeometry(w * 0.25, w * 0.25, 0.03, 20),
+        for (const py of [h * 0.58, h * 0.73, h * 0.88]) {
+          const bezel = new THREE.Mesh(
+            new THREE.CylinderGeometry(w * 0.23, w * 0.23, 0.022, 28),
             darkMat
           );
-          ring.rotation.x = Math.PI / 2;
-          ring.position.set(0, py, d * 0.5 + 0.005);
-          root.add(ring);
+          bezel.rotation.x = Math.PI / 2;
+          bezel.position.set(0, py, d * 0.5 + 0.002);
+          root.add(bezel);
 
-          const core = new THREE.Mesh(
-            new THREE.CylinderGeometry(w * 0.18, w * 0.18, 0.035, 16),
+          const halo = new THREE.Mesh(
+            new THREE.RingGeometry(w * 0.15, w * 0.19, 28),
             ledMat
           );
-          core.rotation.x = Math.PI / 2;
-          core.position.copy(ring.position);
-          root.add(core);
+          halo.position.set(0, py, d * 0.5 + 0.015);
+          root.add(halo);
         }
       } else if (spec.jetMode === 'commercial-top') {
         const grille = new THREE.Mesh(
-          new THREE.BoxGeometry(w * 0.84, 0.34, 0.03),
+          new THREE.BoxGeometry(w * 0.82, 0.3, 0.022),
           darkMat
         );
-        grille.position.set(0, h - 0.26, d * 0.5 + 0.005);
+        grille.position.set(0, h - 0.26, d * 0.5 + 0.002);
         root.add(grille);
 
         const strip = new THREE.Mesh(
-          new THREE.BoxGeometry(w * 0.78, 0.045, 0.035),
+          new THREE.BoxGeometry(w * 0.5, 0.018, 0.025),
           ledMat
         );
-        strip.position.set(0, h - 0.52, d * 0.5 + 0.006);
+        strip.position.set(0, h - 0.48, d * 0.5 + 0.004);
         root.add(strip);
       } else {
-        for (const sx of [-w * 0.28, w * 0.28]) {
-          const slit = new THREE.Mesh(
-            new THREE.BoxGeometry(0.035, h * 0.44, 0.03),
-            ledMat
-          );
-          slit.position.set(sx, h * 0.66, d * 0.5 + 0.005);
-          root.add(slit);
-        }
-        const centerVane = new THREE.Mesh(
-          new THREE.BoxGeometry(w * 0.36, h * 0.46, 0.025),
+        // 오브제 타워 스타일: 중앙 버티컬 섀도우 갭 & 듀얼 슬림 에지 라이트
+        const centerRecess = new THREE.Mesh(
+          new THREE.BoxGeometry(w * 0.28, h * 0.54, 0.018),
           darkMat
         );
-        centerVane.position.set(0, h * 0.66, d * 0.5 + 0.003);
-        root.add(centerVane);
+        centerRecess.position.set(0, h * 0.64, d * 0.5 + 0.001);
+        root.add(centerRecess);
+
+        for (const sx of [-w * 0.18, w * 0.18]) {
+          const slit = new THREE.Mesh(
+            new THREE.BoxGeometry(0.016, h * 0.5, 0.022),
+            ledMat
+          );
+          slit.position.set(sx, h * 0.64, d * 0.5 + 0.004);
+          root.add(slit);
+        }
       }
     } else {
-      const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), bodyMat);
+      // 라운드 모던 벽걸이 / 창문형 에어컨
+      const body = new THREE.Mesh(createRoundedBoxGeo(w, h, d, 0.036), bodyMat);
       body.position.y = h * 0.5;
       body.castShadow = true;
       root.add(body);
 
       const louverPivot = new THREE.Group();
       const isWindow = spec.mountType === 'window';
-      louverPivot.position.set(0, isWindow ? h * 0.68 : h * 0.24, d * 0.5 + 0.005);
+      louverPivot.position.set(0, isWindow ? h * 0.66 : h * 0.22, d * 0.5 + 0.003);
 
       const blade = new THREE.Mesh(
-        new THREE.BoxGeometry(w * 0.88, isWindow ? 0.16 : 0.052, 0.03),
+        new THREE.BoxGeometry(w * 0.86, isWindow ? 0.14 : 0.038, 0.022),
         darkMat
       );
       louverPivot.add(blade);
 
       const ledBar = new THREE.Mesh(
-        new THREE.BoxGeometry(w * 0.22, 0.02, 0.032),
+        new THREE.BoxGeometry(w * 0.14, 0.012, 0.024),
         ledMat
       );
-      ledBar.position.set(w * 0.28, isWindow ? h * 0.86 : h * 0.58, d * 0.5 + 0.005);
+      ledBar.position.set(w * 0.3, isWindow ? h * 0.86 : h * 0.54, d * 0.5 + 0.004);
       root.add(louverPivot, ledBar);
 
       this.acAnimTargets.push({ ac, louverPivot });
     }
 
-    const badgeY = isCeilingFamily ? -0.24 : h + 0.22;
+    // 절제된 미니멀 캡슐 상태 배지 + 투박한 원뿔 대신 우아한 곡선 기류 스트림 라인
+    const badgeY = isCeilingFamily ? -0.22 : h + 0.2;
     if (ac.enabled) {
-      const statusText = `${spec.shortName} · ${Number(ac.targetTemp).toFixed(0)}°C`;
+      const statusText = `${spec.shortName} · ${Number(ac.targetTemp).toFixed(0)}°`;
       const badge = makeTextBadgeSprite(
         statusText,
-        'rgba(8, 22, 38, 0.9)',
-        'rgba(14, 165, 233, 0.7)',
-        '#e0f2fe',
-        1.32,
-        0.34
+        'rgba(10, 16, 26, 0.84)',
+        'rgba(255, 255, 255, 0.15)',
+        '#f1f5f9',
+        1.14,
+        0.27,
+        '#38bdf8'
       );
       badge.position.set(0, badgeY, 0);
       root.add(badge);
 
-      const dirMat = new THREE.MeshBasicMaterial({
-        color: '#38bdf8',
+      const streamMat = new THREE.LineBasicMaterial({
+        color: '#7dd3fc',
         transparent: true,
-        opacity: 0.22,
-        side: THREE.DoubleSide,
-        depthWrite: false,
+        opacity: 0.34,
       });
 
       if (spec.jetMode === 'ceiling-360') {
-        const skirt = new THREE.Mesh(
-          new THREE.CylinderGeometry(w * 0.45, w * 0.95, 0.36, 32, 1, true),
-          dirMat
+        const ringStream = new THREE.Mesh(
+          new THREE.RingGeometry(w * 0.52, w * 0.72, 40),
+          new THREE.MeshBasicMaterial({
+            color: '#38bdf8',
+            transparent: true,
+            opacity: 0.12,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          })
         );
-        skirt.position.y = -0.2;
-        root.add(skirt);
-      } else if (spec.jetMode === 'ceiling-4way') {
-        for (let k = 0; k < 4; k++) {
-          const cone = new THREE.Mesh(
-            new THREE.ConeGeometry(0.16, 0.55, 12, 1, true),
-            dirMat
+        ringStream.rotation.x = Math.PI / 2;
+        ringStream.position.y = -0.06;
+        root.add(ringStream);
+      } else if (spec.jetMode === 'ceiling-4way' || spec.jetMode === 'ceiling-2way') {
+        const angles =
+          spec.jetMode === 'ceiling-4way'
+            ? [0, Math.PI / 2, Math.PI, (Math.PI * 3) / 2]
+            : [0, Math.PI];
+        for (const a of angles) {
+          const sx = Math.sin(a) * (w * 0.38);
+          const sz = Math.cos(a) * (d * 0.38);
+          const curve = new THREE.QuadraticBezierCurve3(
+            new THREE.Vector3(sx, -0.02, sz),
+            new THREE.Vector3(sx * 1.9, -0.14, sz * 1.9),
+            new THREE.Vector3(sx * 2.7, -0.36, sz * 2.7)
           );
-          const a = k * (Math.PI / 2);
-          cone.position.set(Math.sin(a) * (w * 0.56), -0.22, Math.cos(a) * (d * 0.56));
-          cone.rotation.y = a;
-          cone.rotation.x = Math.PI * 0.68;
-          root.add(cone);
-        }
-      } else if (spec.jetMode === 'ceiling-2way') {
-        for (const a of [0, Math.PI]) {
-          const cone = new THREE.Mesh(
-            new THREE.ConeGeometry(0.2, 0.62, 12, 1, true),
-            dirMat
+          const line = new THREE.Line(
+            new THREE.BufferGeometry().setFromPoints(curve.getPoints(12)),
+            streamMat
           );
-          cone.position.set(Math.sin(a) * (d * 0.58), -0.22, Math.cos(a) * (d * 0.58));
-          cone.rotation.y = a;
-          cone.rotation.x = Math.PI * 0.68;
-          root.add(cone);
+          root.add(line);
         }
       } else {
         const pitchRad =
           ((Number(ac.vanePitch) ?? spec.defaultVanePitch) * Math.PI) / 180;
-        const cone = new THREE.Mesh(
-          new THREE.ConeGeometry(0.22, 0.78, 16, 1, true),
-          dirMat
-        );
         const startY =
           spec.mountType === 'ceiling'
-            ? -0.1
+            ? -0.04
             : spec.jetMode === 'portable'
-            ? h * 0.95
+            ? h * 0.96
             : spec.mountType === 'floor'
-            ? h * 0.74
+            ? h * 0.7
             : spec.mountType === 'window'
-            ? h * 0.68
-            : h * 0.24;
-        cone.position.set(
-          0,
-          startY + Math.sin(pitchRad) * 0.42,
-          d * 0.5 + Math.cos(pitchRad) * 0.45
-        );
-        cone.rotation.x = Math.PI / 2 - pitchRad;
-        root.add(cone);
+            ? h * 0.66
+            : h * 0.22;
+
+        for (const lat of [-w * 0.22, 0, w * 0.22]) {
+          const p0 = new THREE.Vector3(lat, startY, d * 0.5 + 0.03);
+          const p1 = new THREE.Vector3(
+            lat * 1.25,
+            startY + Math.sin(pitchRad) * 0.48,
+            d * 0.5 + Math.cos(pitchRad) * 0.52
+          );
+          const p2 = new THREE.Vector3(
+            lat * 1.6,
+            startY + Math.sin(pitchRad) * 0.95 - 0.08,
+            d * 0.5 + Math.cos(pitchRad) * 1.05
+          );
+          const curve = new THREE.QuadraticBezierCurve3(p0, p1, p2);
+          const line = new THREE.Line(
+            new THREE.BufferGeometry().setFromPoints(curve.getPoints(14)),
+            streamMat
+          );
+          root.add(line);
+        }
       }
     } else {
       const offBadge = makeTextBadgeSprite(
-        `${spec.shortName} (꺼짐)`,
-        'rgba(30, 41, 59, 0.85)',
-        'rgba(100, 116, 139, 0.5)',
+        `${spec.shortName} · OFF`,
+        'rgba(15, 21, 30, 0.78)',
+        'rgba(255, 255, 255, 0.1)',
         '#94a3b8',
-        1.25,
-        0.32
+        1.05,
+        0.26,
+        '#64748b'
       );
       offBadge.position.set(0, badgeY, 0);
       root.add(offBadge);
@@ -1045,167 +1225,172 @@ export class RoomCoolingScene3D {
     root.position.set(env.x, yBase, env.z);
     root.rotation.y = -((Number(env.rotation) || 0) * Math.PI) / 180;
 
+    const pillBg = 'rgba(11, 15, 23, 0.82)';
+    const pillBorder = 'rgba(255, 255, 255, 0.14)';
+
     if (env.envKind === 'solar-window') {
       root.rotation.y = ((Number(env.rotation) || 0) * Math.PI) / 180;
       const glass = new THREE.Mesh(
-        new THREE.BoxGeometry(w, h, d),
-        new THREE.MeshStandardMaterial({
-          color: '#fbbf24',
+        new THREE.BoxGeometry(w, h, d * 0.6),
+        new THREE.MeshPhysicalMaterial({
+          color: '#fde68a',
           emissive: '#f59e0b',
-          emissiveIntensity: 0.45,
+          emissiveIntensity: 0.3,
           transparent: true,
-          opacity: 0.42,
+          opacity: 0.32,
+          roughness: 0.12,
         })
       );
       glass.position.y = h * 0.5;
-      const frame = new THREE.LineSegments(
-        new THREE.EdgesGeometry(new THREE.BoxGeometry(w, h, d)),
-        new THREE.LineBasicMaterial({ color: '#fde68a' })
-      );
-      frame.position.y = h * 0.5;
+
+      const frameMat = new THREE.MeshStandardMaterial({
+        color: '#334155',
+        roughness: 0.45,
+        metalness: 0.35,
+      });
+      const sill = new THREE.Mesh(new THREE.BoxGeometry(w + 0.04, 0.03, d), frameMat);
+      sill.position.y = 0.015;
+      const head = sill.clone();
+      head.position.y = h - 0.015;
 
       const badge = makeTextBadgeSprite(
-        `햇빛창 +${env.heatWatts}W`,
-        'rgba(58, 32, 8, 0.9)',
-        'rgba(251, 191, 36, 0.75)',
+        `일사창 +${env.heatWatts}W`,
+        pillBg,
+        pillBorder,
         '#fef3c7',
-        1.15,
-        0.32
+        1.02,
+        0.26,
+        '#fbbf24'
       );
-      badge.position.y = h + 0.2;
-      root.add(glass, frame, badge);
+      badge.position.y = h + 0.18;
+      root.add(glass, sill, head, badge);
     } else if (env.envKind === 'open-door') {
       root.rotation.y = ((Number(env.rotation) || 0) * Math.PI) / 180;
-      const frameMat = new THREE.MeshStandardMaterial({ color: '#78350f', roughness: 0.7 });
+      const frameMat = new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.6 });
       const opening = new THREE.Mesh(
-        new THREE.BoxGeometry(w, h, 0.05),
+        new THREE.BoxGeometry(w, h, 0.04),
         new THREE.MeshBasicMaterial({
           color: '#fb923c',
           transparent: true,
-          opacity: 0.24,
+          opacity: 0.16,
         })
       );
       opening.position.y = h * 0.5;
 
-      const leaf = new THREE.Mesh(new THREE.BoxGeometry(w * 0.92, h * 0.98, 0.045), frameMat);
+      const leaf = new THREE.Mesh(
+        createRoundedBoxGeo(w * 0.92, h * 0.98, 0.042, 0.012),
+        frameMat
+      );
       leaf.position.set(-w * 0.18, h * 0.49, w * 0.36);
       leaf.rotation.y = 0.85;
 
-      const inflowCone = new THREE.Mesh(
-        new THREE.ConeGeometry(0.18, 0.55, 12),
-        new THREE.MeshBasicMaterial({ color: '#fb923c', transparent: true, opacity: 0.55 })
-      );
-      inflowCone.rotation.x = Math.PI / 2;
-      inflowCone.position.set(0, h * 0.5, 0.42);
-
       const badge = makeTextBadgeSprite(
-        `열린문 외기 +${env.heatWatts}W`,
-        'rgba(60, 22, 10, 0.92)',
-        'rgba(251, 146, 60, 0.8)',
+        `외기 유입 +${env.heatWatts}W`,
+        pillBg,
+        pillBorder,
         '#ffedd5',
-        1.32,
-        0.32
+        1.14,
+        0.26,
+        '#fb923c'
       );
-      badge.position.y = h + 0.2;
-      root.add(opening, leaf, inflowCone, badge);
+      badge.position.y = h + 0.18;
+      root.add(opening, leaf, badge);
     } else if (env.envKind === 'ceiling-drop' || env.envKind === 'ceiling-beam') {
       const soffitMat = new THREE.MeshStandardMaterial({
-        color: env.envKind === 'ceiling-drop' ? '#64748b' : '#475569',
-        roughness: 0.8,
+        color: env.envKind === 'ceiling-drop' ? '#333e4f' : '#2b3444',
+        roughness: 0.78,
         transparent: true,
-        opacity: 0.78,
+        opacity: 0.84,
       });
       const block = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), soffitMat);
       block.position.y = h * 0.5;
       block.castShadow = true;
 
-      const edges = new THREE.LineSegments(
-        new THREE.EdgesGeometry(new THREE.BoxGeometry(w, h, d)),
-        new THREE.LineBasicMaterial({ color: '#cbd5e1', transparent: true, opacity: 0.55 })
-      );
-      edges.position.y = h * 0.5;
-
       const clearH = Math.max(0, room.height - h);
       const badge = makeTextBadgeSprite(
         env.envKind === 'ceiling-drop'
-          ? `단내림 천장고 ${clearH.toFixed(2)}m`
-          : `천장 들보 (-${h.toFixed(2)}m)`,
-        'rgba(20, 30, 44, 0.9)',
-        'rgba(148, 163, 184, 0.65)',
-        '#e2e8f0',
-        1.36,
-        0.32
+          ? `단내림 H ${clearH.toFixed(2)}m`
+          : `들보 -${h.toFixed(2)}m`,
+        pillBg,
+        pillBorder,
+        '#cbd5e1',
+        1.08,
+        0.25
       );
-      badge.position.y = -0.18;
-      root.add(block, edges, badge);
+      badge.position.y = -0.16;
+      root.add(block, badge);
     } else if (env.envKind === 'erv-diffuser') {
       const disc = new THREE.Mesh(
-        new THREE.CylinderGeometry(w * 0.5, w * 0.42, h, 24),
-        new THREE.MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.4 })
+        new THREE.CylinderGeometry(w * 0.5, w * 0.44, h, 28),
+        new THREE.MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.3 })
       );
       disc.position.y = h * 0.5;
       const ring = new THREE.Mesh(
-        new THREE.RingGeometry(w * 0.25, w * 0.4, 24),
+        new THREE.RingGeometry(w * 0.26, w * 0.38, 28),
         new THREE.MeshBasicMaterial({ color: '#38bdf8', side: THREE.DoubleSide })
       );
       ring.rotation.x = Math.PI / 2;
       ring.position.y = -0.002;
       const badge = makeTextBadgeSprite(
-        `환기 급기구`,
-        'rgba(12, 32, 48, 0.9)',
-        '#38bdf8',
+        '환기 디퓨저',
+        pillBg,
+        pillBorder,
         '#e0f2fe',
-        1.05,
-        0.3
+        0.92,
+        0.25,
+        '#38bdf8'
       );
-      badge.position.y = -0.22;
+      badge.position.y = -0.2;
       root.add(disc, ring, badge);
     } else if (env.envKind === 'ceiling-light-heat') {
       const bar = new THREE.Mesh(
-        new THREE.BoxGeometry(w, h, d),
+        createRoundedBoxGeo(w, h, d, 0.015),
         new THREE.MeshStandardMaterial({
-          color: '#fef08a',
-          emissive: '#eab308',
-          emissiveIntensity: 0.7,
+          color: '#fef9c3',
+          emissive: '#facc15',
+          emissiveIntensity: 0.65,
         })
       );
       bar.position.y = h * 0.5;
       const badge = makeTextBadgeSprite(
-        `조명열 +${env.heatWatts}W`,
-        'rgba(54, 42, 10, 0.9)',
-        '#facc15',
+        `조명 +${env.heatWatts}W`,
+        pillBg,
+        pillBorder,
         '#fef9c3',
-        1.22,
-        0.3
+        0.98,
+        0.25,
+        '#facc15'
       );
-      badge.position.y = -0.22;
+      badge.position.y = -0.2;
       root.add(bar, badge);
     } else {
       const body = new THREE.Mesh(
-        new THREE.BoxGeometry(w, h, d),
-        new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.6 })
+        createRoundedBoxGeo(w, h, d, 0.025),
+        new THREE.MeshStandardMaterial({ color: '#27303f', roughness: 0.55 })
       );
       body.position.y = h * 0.5;
       body.castShadow = true;
 
       for (const bx of [-w * 0.22, w * 0.22]) {
         const burner = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.12, 0.12, 0.02, 20),
-          new THREE.MeshBasicMaterial({ color: '#f97316' })
+          new THREE.RingGeometry(0.06, 0.11, 24),
+          new THREE.MeshBasicMaterial({ color: '#fb923c', side: THREE.DoubleSide })
         );
-        burner.position.set(bx, h + 0.01, 0);
+        burner.rotation.x = -Math.PI / 2;
+        burner.position.set(bx, h + 0.006, 0);
         root.add(burner);
       }
 
       const badge = makeTextBadgeSprite(
         `조리열 +${env.heatWatts}W`,
-        'rgba(58, 20, 10, 0.92)',
-        '#f97316',
+        pillBg,
+        pillBorder,
         '#ffedd5',
-        1.22,
-        0.32
+        1.02,
+        0.25,
+        '#f97316'
       );
-      badge.position.y = h + 0.24;
+      badge.position.y = h + 0.2;
       root.add(body, badge);
     }
 
@@ -1220,54 +1405,50 @@ export class RoomCoolingScene3D {
     const y = Number(part.y) || 0;
 
     root.position.set(part.x, y, part.z);
-    // CFD 솔버의 lx = rx*cos(rad) + rz*sin(rad) 방향과 대각선 각도까지 100% 일치하도록 -rad 회전
     root.rotation.y = -((Number(part.rotation) || 0) * Math.PI) / 180;
 
     if (part.material === 'glass') {
       const glassMat = new THREE.MeshPhysicalMaterial({
-        color: '#93c5fd',
+        color: '#bae6fd',
         transparent: true,
-        opacity: 0.36,
-        roughness: 0.12,
+        opacity: 0.26,
+        roughness: 0.08,
         metalness: 0.05,
-        transmission: 0.35,
+        transmission: 0.45,
       });
-      const panel = new THREE.Mesh(new THREE.BoxGeometry(w, h, t), glassMat);
+      const panel = new THREE.Mesh(new THREE.BoxGeometry(w, h - 0.05, t * 0.55), glassMat);
       panel.position.y = h * 0.5;
       root.add(panel);
 
+      // 슬림 매트 블랙 알루미늄 상하 채널 트랙
       const frameMat = new THREE.MeshStandardMaterial({
-        color: '#475569',
-        metalness: 0.55,
-        roughness: 0.35,
+        color: '#1e2633',
+        metalness: 0.65,
+        roughness: 0.28,
       });
-      const topBar = new THREE.Mesh(new THREE.BoxGeometry(w, 0.04, t * 1.25), frameMat);
-      topBar.position.y = h - 0.02;
-      const botBar = new THREE.Mesh(new THREE.BoxGeometry(w, 0.04, t * 1.25), frameMat);
-      botBar.position.y = 0.02;
-      const leftBar = new THREE.Mesh(new THREE.BoxGeometry(0.04, h, t * 1.25), frameMat);
-      leftBar.position.set(-w * 0.5 + 0.02, h * 0.5, 0);
-      const rightBar = new THREE.Mesh(new THREE.BoxGeometry(0.04, h, t * 1.25), frameMat);
-      rightBar.position.set(w * 0.5 - 0.02, h * 0.5, 0);
-      root.add(topBar, botBar, leftBar, rightBar);
+      const topTrack = new THREE.Mesh(new THREE.BoxGeometry(w, 0.026, t), frameMat);
+      topTrack.position.y = h - 0.013;
+      const botTrack = new THREE.Mesh(new THREE.BoxGeometry(w, 0.028, t), frameMat);
+      botTrack.position.y = 0.014;
+      root.add(topTrack, botTrack);
     } else if (part.material === 'louver') {
       const woodMat = new THREE.MeshStandardMaterial({
-        color: part.color || '#b08968',
-        roughness: 0.65,
+        color: part.color || '#9c7a5b',
+        roughness: 0.62,
       });
-      const slatCount = clamp(Math.floor(w / 0.11), 4, 36);
+      const slatCount = clamp(Math.floor(w / 0.105), 4, 40);
       const step = w / slatCount;
       for (let i = 0; i <= slatCount; i++) {
         const sx = -w * 0.5 + i * step;
-        const slat = new THREE.Mesh(new THREE.BoxGeometry(0.038, h, t), woodMat);
+        const slat = new THREE.Mesh(new THREE.BoxGeometry(0.028, h - 0.06, t * 0.92), woodMat);
         slat.position.set(sx, h * 0.5, 0);
         slat.castShadow = true;
         root.add(slat);
       }
-      const railTop = new THREE.Mesh(new THREE.BoxGeometry(w + 0.04, 0.05, t * 1.1), woodMat);
-      railTop.position.y = h - 0.025;
-      const railBot = new THREE.Mesh(new THREE.BoxGeometry(w + 0.04, 0.05, t * 1.1), woodMat);
-      railBot.position.y = 0.025;
+      const railTop = new THREE.Mesh(new THREE.BoxGeometry(w + 0.02, 0.034, t), woodMat);
+      railTop.position.y = h - 0.017;
+      const railBot = new THREE.Mesh(new THREE.BoxGeometry(w + 0.02, 0.034, t), woodMat);
+      railBot.position.y = 0.017;
       root.add(railTop, railBot);
 
       const hitBox = new THREE.Mesh(
@@ -1278,8 +1459,8 @@ export class RoomCoolingScene3D {
       root.add(hitBox);
     } else {
       const wallMat = new THREE.MeshStandardMaterial({
-        color: part.color || '#cbd5e1',
-        roughness: 0.82,
+        color: '#b8c4d4',
+        roughness: 0.8,
       });
       const wall = new THREE.Mesh(new THREE.BoxGeometry(w, h, t), wallMat);
       wall.position.y = h * 0.5;
@@ -1287,10 +1468,10 @@ export class RoomCoolingScene3D {
       wall.receiveShadow = true;
 
       const trim = new THREE.Mesh(
-        new THREE.BoxGeometry(w + 0.01, 0.07, t + 0.015),
-        new THREE.MeshStandardMaterial({ color: '#64748b', roughness: 0.6 })
+        new THREE.BoxGeometry(w + 0.006, 0.05, t + 0.008),
+        new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.6 })
       );
-      trim.position.y = 0.035;
+      trim.position.y = 0.025;
       root.add(wall, trim);
     }
 
@@ -1308,70 +1489,118 @@ export class RoomCoolingScene3D {
     root.rotation.y = -((Number(obs.rotation) || 0) * Math.PI) / 180;
 
     const mainMat = new THREE.MeshStandardMaterial({
-      color: obs.color || '#64748b',
+      color: obs.color || '#526075',
       roughness: 0.72,
-      metalness: 0.1,
+      metalness: 0.06,
     });
     const darkMat = new THREE.MeshStandardMaterial({
-      color: '#1e293b',
-      roughness: 0.55,
-      metalness: 0.25,
+      color: '#1a222e',
+      roughness: 0.48,
+      metalness: 0.3,
     });
 
     if (obs.kind === 'sofa') {
-      const seat = new THREE.Mesh(new THREE.BoxGeometry(w, h * 0.45, d), mainMat);
-      seat.position.y = h * 0.225;
+      // 모던 모듈형 라운지 소파 (슬림 금속 다리 + 라운드 시트·등받이 쿠션)
+      const fabricMat = new THREE.MeshStandardMaterial({
+        color: '#475569',
+        roughness: 0.85,
+      });
+      const seat = new THREE.Mesh(
+        createRoundedBoxGeo(w, h * 0.36, d * 0.94, 0.055),
+        fabricMat
+      );
+      seat.position.y = h * 0.28;
       seat.castShadow = true;
-      const back = new THREE.Mesh(new THREE.BoxGeometry(w, h * 0.58, d * 0.26), mainMat);
-      back.position.set(0, h * 0.71, -d * 0.37);
+      seat.receiveShadow = true;
+
+      const back = new THREE.Mesh(
+        createRoundedBoxGeo(w * 0.98, h * 0.52, d * 0.24, 0.055),
+        fabricMat
+      );
+      back.position.set(0, h * 0.68, -d * 0.35);
       back.castShadow = true;
-      const armL = new THREE.Mesh(new THREE.BoxGeometry(w * 0.1, h * 0.68, d), mainMat);
-      armL.position.set(-w * 0.45, h * 0.34, 0);
-      const armR = armL.clone();
-      armR.position.x = w * 0.45;
+
+      const armGeo = createRoundedBoxGeo(w * 0.09, h * 0.54, d * 0.92, 0.04);
+      const armL = new THREE.Mesh(armGeo, fabricMat);
+      armL.position.set(-w * 0.455, h * 0.37, 0);
+      const armR = new THREE.Mesh(armGeo, fabricMat);
+      armR.position.set(w * 0.455, h * 0.37, 0);
+
+      for (const lx of [-w * 0.42, w * 0.42]) {
+        for (const lz of [-d * 0.38, d * 0.38]) {
+          const leg = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.015, 0.012, h * 0.12, 10),
+            darkMat
+          );
+          leg.position.set(lx, h * 0.06, lz);
+          root.add(leg);
+        }
+      }
       root.add(seat, back, armL, armR);
     } else if (obs.kind === 'bed') {
       const frame = new THREE.Mesh(
-        new THREE.BoxGeometry(w, h * 0.42, d),
-        new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.7 })
+        createRoundedBoxGeo(w, h * 0.36, d, 0.03),
+        new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.72 })
       );
-      frame.position.y = h * 0.21;
+      frame.position.y = h * 0.18;
+
       const mattress = new THREE.Mesh(
-        new THREE.BoxGeometry(w * 0.94, h * 0.36, d * 0.92),
-        new THREE.MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.85 })
+        createRoundedBoxGeo(w * 0.94, h * 0.34, d * 0.92, 0.05),
+        new THREE.MeshStandardMaterial({ color: '#dce4ee', roughness: 0.88 })
       );
-      mattress.position.set(0, h * 0.58, 0.04);
+      mattress.position.set(0, h * 0.52, 0.03);
       mattress.castShadow = true;
+
       const head = new THREE.Mesh(
-        new THREE.BoxGeometry(w, h * 1.45, 0.1),
-        new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.7 })
+        createRoundedBoxGeo(w, h * 1.35, 0.09, 0.03),
+        new THREE.MeshStandardMaterial({ color: '#283242', roughness: 0.72 })
       );
-      head.position.set(0, h * 0.72, -d * 0.46);
+      head.position.set(0, h * 0.68, -d * 0.46);
+
+      const pillowMat = new THREE.MeshStandardMaterial({ color: '#f1f5f9', roughness: 0.82 });
+      for (const px of [-w * 0.23, w * 0.23]) {
+        const pillow = new THREE.Mesh(
+          createRoundedBoxGeo(w * 0.34, 0.1, 0.28, 0.035),
+          pillowMat
+        );
+        pillow.position.set(px, h * 0.73, -d * 0.26);
+        root.add(pillow);
+      }
+
       root.add(frame, mattress, head);
     } else if (obs.kind === 'desk' || obs.kind === 'table') {
-      const top = new THREE.Mesh(new THREE.BoxGeometry(w, 0.055, d), mainMat);
-      top.position.y = h - 0.028;
+      const topMat = new THREE.MeshStandardMaterial({
+        color: obs.kind === 'table' ? '#8c6d53' : '#475569',
+        roughness: 0.58,
+      });
+      const top = new THREE.Mesh(createRoundedBoxGeo(w, 0.042, d, 0.016), topMat);
+      top.position.y = h - 0.021;
       top.castShadow = true;
+      top.receiveShadow = true;
       root.add(top);
 
-      for (const lx of [-w * 0.44, w * 0.44]) {
-        for (const lz of [-d * 0.42, d * 0.42]) {
+      for (const lx of [-w * 0.43, w * 0.43]) {
+        for (const lz of [-d * 0.4, d * 0.4]) {
           const leg = new THREE.Mesh(
-            new THREE.BoxGeometry(0.05, h - 0.05, 0.05),
+            new THREE.CylinderGeometry(0.022, 0.016, h - 0.04, 12),
             darkMat
           );
-          leg.position.set(lx, (h - 0.05) * 0.5, lz);
+          leg.position.set(lx, (h - 0.04) * 0.5, lz);
+          leg.castShadow = true;
           root.add(leg);
         }
       }
 
       if (obs.kind === 'desk') {
         const monitor = new THREE.Mesh(
-          new THREE.BoxGeometry(Math.min(0.62, w * 0.45), 0.36, 0.03),
+          createRoundedBoxGeo(Math.min(0.6, w * 0.44), 0.34, 0.022, 0.012),
           darkMat
         );
         monitor.position.set(0, h + 0.24, -d * 0.22);
-        const stand = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.12, 0.06), darkMat);
+        const stand = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.018, 0.024, 0.12, 12),
+          new THREE.MeshStandardMaterial({ color: '#94a3b8', metalness: 0.6, roughness: 0.3 })
+        );
         stand.position.set(0, h + 0.06, -d * 0.22);
         root.add(monitor, stand);
       }
@@ -1383,40 +1612,58 @@ export class RoomCoolingScene3D {
       hit.position.y = h * 0.5;
       root.add(hit);
     } else if (obs.kind === 'occupant') {
-      const figureMat = new THREE.MeshStandardMaterial({
-        color: '#38bdf8',
-        roughness: 0.45,
-        metalness: 0.1,
+      // 건축 모형 스타일 매트 포세린 미니멀 인체 실루엣 (원색 파란 원통 제거)
+      const clayMat = new THREE.MeshStandardMaterial({
+        color: '#d8e0eb',
+        roughness: 0.46,
+        metalness: 0.04,
       });
-      const torso = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.16, 0.13, h * 0.46, 16),
-        figureMat
+      const baseClayMat = new THREE.MeshStandardMaterial({
+        color: '#94a3b8',
+        roughness: 0.58,
+      });
+
+      const lower = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.11, 0.085, h * 0.42, 20),
+        baseClayMat
       );
-      torso.position.y = h * 0.55;
+      lower.position.y = h * 0.21;
+      lower.castShadow = true;
+
+      const torso = new THREE.Mesh(
+        new THREE.CapsuleGeometry(0.135, Math.max(0.16, h * 0.24), 10, 20),
+        clayMat
+      );
+      torso.position.y = h * 0.58;
+      torso.scale.set(1.08, 1, 0.78);
       torso.castShadow = true;
 
-      const legs = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.12, 0.1, h * 0.36, 14),
-        darkMat
-      );
-      legs.position.y = h * 0.18;
-
-      const head = new THREE.Mesh(
-        new THREE.SphereGeometry(0.135, 16, 16),
-        new THREE.MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.5 })
-      );
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.115, 22, 22), clayMat);
       head.position.y = h * 0.89;
       head.castShadow = true;
 
-      const badge = makeTextBadgeSprite(
-        `${obs.name} · --°C`,
-        'rgba(12, 22, 36, 0.92)',
-        '#38bdf8',
-        '#f0f9ff',
-        1.45,
-        0.38
+      const footRing = new THREE.Mesh(
+        new THREE.RingGeometry(0.17, 0.2, 28),
+        new THREE.MeshBasicMaterial({
+          color: '#34d399',
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.65,
+        })
       );
-      badge.position.y = h + 0.28;
+      footRing.rotation.x = -Math.PI / 2;
+      footRing.position.y = 0.012;
+
+      const badge = makeTextBadgeSprite(
+        '체감 --°C',
+        'rgba(10, 15, 24, 0.84)',
+        'rgba(255, 255, 255, 0.15)',
+        '#f8fafc',
+        1.14,
+        0.27,
+        '#38bdf8'
+      );
+      badge.position.y = h + 0.24;
 
       const hit = new THREE.Mesh(
         new THREE.BoxGeometry(w, h, d),
@@ -1424,10 +1671,10 @@ export class RoomCoolingScene3D {
       );
       hit.position.y = h * 0.5;
 
-      root.add(legs, torso, head, badge, hit);
-      this.occupantBadges.set(obs.id, { badge, obs });
+      root.add(footRing, lower, torso, head, badge, hit);
+      this.occupantBadges.set(obs.id, { badge, footRing, obs });
     } else {
-      const box = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mainMat);
+      const box = new THREE.Mesh(createRoundedBoxGeo(w, h, d, 0.026), mainMat);
       box.position.y = h * 0.5;
       box.castShadow = true;
       box.receiveShadow = true;
@@ -1435,18 +1682,18 @@ export class RoomCoolingScene3D {
 
       if (obs.kind === 'fridge' || obs.kind === 'wardrobe') {
         const seam = new THREE.Mesh(
-          new THREE.BoxGeometry(0.015, h * 0.92, 0.02),
+          new THREE.BoxGeometry(0.01, h * 0.9, 0.015),
           darkMat
         );
-        seam.position.set(0, h * 0.5, d * 0.5 + 0.005);
+        seam.position.set(0, h * 0.5, d * 0.5 + 0.003);
         root.add(seam);
       } else if (obs.kind === 'server') {
-        for (let k = 0; k < 4; k++) {
+        for (let k = 0; k < 3; k++) {
           const led = new THREE.Mesh(
-            new THREE.BoxGeometry(w * 0.65, 0.025, 0.02),
-            new THREE.MeshBasicMaterial({ color: '#f97316' })
+            new THREE.BoxGeometry(w * 0.55, 0.014, 0.016),
+            new THREE.MeshBasicMaterial({ color: '#fb923c' })
           );
-          led.position.set(0, h * (0.3 + k * 0.16), d * 0.5 + 0.006);
+          led.position.set(0, h * (0.36 + k * 0.16), d * 0.5 + 0.004);
           root.add(led);
         }
       }
@@ -1454,21 +1701,22 @@ export class RoomCoolingScene3D {
 
     if ((Number(obs.heatWatts) || 0) > 0 && obs.kind !== 'occupant') {
       const heatBadge = makeTextBadgeSprite(
-        `발열 ${obs.heatWatts}W`,
-        'rgba(46, 20, 12, 0.9)',
-        'rgba(249, 115, 22, 0.75)',
+        `+${obs.heatWatts}W`,
+        'rgba(11, 15, 23, 0.82)',
+        'rgba(255, 255, 255, 0.14)',
         '#fed7aa',
-        1.05,
-        0.3
+        0.78,
+        0.24,
+        '#fb923c'
       );
-      heatBadge.position.y = h + 0.22;
+      heatBadge.position.y = h + 0.18;
       root.add(heatBadge);
     }
 
     return root;
   }
 
-  /* ===================== 선택 하이라이트 및 🎯 바람 방향 과녁 핸들 ===================== */
+  /* ===================== 미니멀 선택 후광 & 바람 조준 레티클 ===================== */
 
   setSelection(sel) {
     this.selection = sel;
@@ -1494,7 +1742,7 @@ export class RoomCoolingScene3D {
       if (!selectedAc) return;
       const spec = getAcSpec(selectedAc.modelId);
       bw = spec.dimensions.w + 0.1;
-      bh = spec.dimensions.h + 0.1;
+      bh = spec.dimensions.h + 0.08;
       bd = spec.dimensions.d + 0.1;
     } else if (type === 'env') {
       const item = (this.currentState.envElements || []).find((e) => e.id === id);
@@ -1507,7 +1755,7 @@ export class RoomCoolingScene3D {
       if (!item) return;
       bw = item.w + 0.08;
       bh = item.h + 0.06;
-      bd = Math.max(0.14, item.t + 0.08);
+      bd = Math.max(0.16, item.t + 0.1);
     } else if (type === 'obstacle') {
       const item = this.currentState.obstacles.find((o) => o.id === id);
       if (!item) return;
@@ -1516,33 +1764,72 @@ export class RoomCoolingScene3D {
       bd = item.d + 0.08;
     }
 
-    const boxGeo = new THREE.BoxGeometry(bw, bh, bd);
-    const wire = new THREE.LineSegments(
-      new THREE.EdgesGeometry(boxGeo),
-      new THREE.LineBasicMaterial({ color: '#38bdf8' })
-    );
-    wire.position.set(0, bh * 0.5 - 0.03, 0);
+    // 무거운 전체 와이어프레임 상자 대신 세련된 코너 브래킷 + 소프트 바닥 링 표시
+    const hw = bw * 0.5;
+    const hd = bd * 0.5;
+    const cLenX = Math.min(0.18, hw * 0.55);
+    const cLenZ = Math.min(0.18, hd * 0.55);
+    const cornerPts = [];
+    const baseY = -targetGroup.position.y + 0.018;
 
-    const ringRadius = Math.max(bw, bd) * 0.62;
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const cx = sx * hw;
+        const cz = sz * hd;
+        cornerPts.push(
+          new THREE.Vector3(cx, baseY, cz),
+          new THREE.Vector3(cx - sx * cLenX, baseY, cz),
+          new THREE.Vector3(cx, baseY, cz),
+          new THREE.Vector3(cx, baseY, cz - sz * cLenZ)
+        );
+      }
+    }
+
+    // 공중/벽걸이 객체는 자체 하단에 얇은 브래킷 추가
+    if (targetGroup.position.y > 0.25) {
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          const cx = sx * hw;
+          const cz = sz * hd;
+          cornerPts.push(
+            new THREE.Vector3(cx, 0, cz),
+            new THREE.Vector3(cx - sx * cLenX, 0, cz),
+            new THREE.Vector3(cx, 0, cz),
+            new THREE.Vector3(cx, bh * 0.35, cz)
+          );
+        }
+      }
+    }
+
+    const brackets = new THREE.LineSegments(
+      new THREE.BufferGeometry().setFromPoints(cornerPts),
+      new THREE.LineBasicMaterial({
+        color: '#38bdf8',
+        transparent: true,
+        opacity: 0.9,
+      })
+    );
+
+    const ringRadius = Math.max(bw, bd) * 0.58;
     const ring = new THREE.Mesh(
-      new THREE.RingGeometry(ringRadius - 0.04, ringRadius, 36),
+      new THREE.RingGeometry(ringRadius - 0.022, ringRadius, 48),
       new THREE.MeshBasicMaterial({
         color: '#38bdf8',
         side: THREE.DoubleSide,
         transparent: true,
-        opacity: 0.85,
+        opacity: 0.65,
       })
     );
     ring.rotation.x = -Math.PI / 2;
-    ring.position.y = -targetGroup.position.y + 0.015;
+    ring.position.y = baseY;
 
     const wrap = new THREE.Group();
     wrap.position.copy(targetGroup.position);
     wrap.rotation.copy(targetGroup.rotation);
-    wrap.add(wire, ring);
+    wrap.add(brackets, ring);
     this.selectionGroup.add(wrap);
 
-    // 단일 방향 토출 에어컨은 바닥에 '🎯 바람 방향 과녁 핸들'을 생성해 드래그만으로 풍향 조준 가능!
+    // 단일 방향 토출 에어컨: 심플한 동심원 레티클 과녁 핸들
     if (selectedAc) {
       const spec = getAcSpec(selectedAc.modelId);
       const isOmni =
@@ -1558,7 +1845,6 @@ export class RoomCoolingScene3D {
           targetGroup.position.y +
           (spec.mountType === 'floor' ? spec.dimensions.h * 0.72 : 0.16);
 
-        // 상하 각도에 따라 바닥 과녁 거리 계산 (1.1m ~ 4.2m)
         const reachDist = clamp(2.3 + pitchDeg * 0.035, 1.0, 4.4);
         const tx = clamp(
           selectedAc.x + Math.sin(rotRad) * reachDist,
@@ -1572,33 +1858,42 @@ export class RoomCoolingScene3D {
         );
 
         const targetHandle = new THREE.Group();
-        targetHandle.position.set(tx, 0.03, tz);
+        targetHandle.position.set(tx, 0.025, tz);
         targetHandle.userData.windAimAcId = selectedAc.id;
 
         const outerRing = new THREE.Mesh(
-          new THREE.RingGeometry(0.24, 0.32, 32),
+          new THREE.RingGeometry(0.24, 0.27, 40),
           new THREE.MeshBasicMaterial({
-            color: '#22d3ee',
+            color: '#38bdf8',
             side: THREE.DoubleSide,
             transparent: true,
-            opacity: 0.95,
+            opacity: 0.9,
           })
         );
         outerRing.rotation.x = -Math.PI / 2;
 
-        const innerDisc = new THREE.Mesh(
-          new THREE.CircleGeometry(0.18, 24),
+        const softGlow = new THREE.Mesh(
+          new THREE.CircleGeometry(0.23, 32),
           new THREE.MeshBasicMaterial({
-            color: '#0ea5e9',
+            color: '#38bdf8',
             side: THREE.DoubleSide,
             transparent: true,
-            opacity: 0.55,
+            opacity: 0.16,
           })
         );
-        innerDisc.rotation.x = -Math.PI / 2;
-        innerDisc.position.y = 0.004;
+        softGlow.rotation.x = -Math.PI / 2;
+        softGlow.position.y = 0.002;
 
-        // 클릭 영역을 넉넉하게 확보하는 투명 히트 디스크
+        const centerDot = new THREE.Mesh(
+          new THREE.CircleGeometry(0.055, 24),
+          new THREE.MeshBasicMaterial({
+            color: '#e0f2fe',
+            side: THREE.DoubleSide,
+          })
+        );
+        centerDot.rotation.x = -Math.PI / 2;
+        centerDot.position.y = 0.004;
+
         const hitDisc = new THREE.Mesh(
           new THREE.CylinderGeometry(0.42, 0.42, 0.18, 16),
           new THREE.MeshBasicMaterial({ visible: false })
@@ -1606,35 +1901,35 @@ export class RoomCoolingScene3D {
         hitDisc.position.y = 0.08;
 
         const aimBadge = makeTextBadgeSprite(
-          '🎯 바람 과녁 (끌어서 조준)',
-          'rgba(6, 40, 58, 0.94)',
-          '#22d3ee',
-          '#cffafe',
-          1.45,
-          0.34
+          '바람 조준',
+          'rgba(10, 18, 28, 0.86)',
+          'rgba(56, 189, 248, 0.38)',
+          '#e0f2fe',
+          0.84,
+          0.24,
+          '#38bdf8'
         );
-        aimBadge.position.y = 0.32;
+        aimBadge.position.y = 0.26;
 
-        targetHandle.add(outerRing, innerDisc, hitDisc, aimBadge);
+        targetHandle.add(outerRing, softGlow, centerDot, hitDisc, aimBadge);
         this.selectionGroup.add(targetHandle);
         this.windTargetHandles.push(targetHandle);
 
-        // 에어컨 노즐에서 과녁까지 이어지는 바람 궤적 호(Arc)
         const startVec = new THREE.Vector3(selectedAc.x, nozzleY, selectedAc.z);
         const midVec = new THREE.Vector3(
           (selectedAc.x + tx) * 0.5,
           Math.max(0.5, nozzleY * 0.68),
           (selectedAc.z + tz) * 0.5
         );
-        const endVec = new THREE.Vector3(tx, 0.08, tz);
+        const endVec = new THREE.Vector3(tx, 0.05, tz);
         const curve = new THREE.QuadraticBezierCurve3(startVec, midVec, endVec);
-        const arcPts = curve.getPoints(20);
+        const arcPts = curve.getPoints(24);
         const arcLine = new THREE.Line(
           new THREE.BufferGeometry().setFromPoints(arcPts),
           new THREE.LineBasicMaterial({
-            color: '#22d3ee',
+            color: '#7dd3fc',
             transparent: true,
-            opacity: 0.75,
+            opacity: 0.48,
           })
         );
         this.selectionGroup.add(arcLine);
@@ -1649,16 +1944,16 @@ export class RoomCoolingScene3D {
     const { width: W, depth: D, height: H } = this.currentState.room;
     const maxSpan = Math.max(W, D, H * 1.3);
 
-    this.controls.target.set(0, H * 0.44, 0);
+    this.controls.target.set(0, H * 0.42, 0);
     if (preset === 'top') {
-      this.camera.position.set(0, maxSpan * 1.48, 0.01);
+      this.camera.position.set(0, maxSpan * 1.5, 0.01);
       this.controls.target.set(0, 0, 0);
     } else if (preset === 'front') {
-      this.camera.position.set(0, H * 0.52, maxSpan * 1.38);
+      this.camera.position.set(0, H * 0.52, maxSpan * 1.42);
     } else if (preset === 'side') {
-      this.camera.position.set(maxSpan * 1.38, H * 0.52, 0);
+      this.camera.position.set(maxSpan * 1.42, H * 0.52, 0);
     } else {
-      this.camera.position.set(W * 0.88, H * 1.45 + maxSpan * 0.45, D * 1.08);
+      this.camera.position.set(W * 0.9, H * 1.46 + maxSpan * 0.46, D * 1.1);
     }
     this.controls.update();
   }
@@ -1771,7 +2066,7 @@ export class RoomCoolingScene3D {
       toNDC(ev);
       raycaster.setFromCamera(ndc, this.camera);
 
-      // 1. ✏️ 마우스로 칸막이 직접 그리기 모드
+      // 1. 마우스로 칸막이 직접 그리기 모드
       if (this.drawPartitionPreset) {
         dragPlane.set(new THREE.Vector3(0, 1, 0), 0);
         if (raycaster.ray.intersectPlane(dragPlane, hitPoint)) {
@@ -1799,7 +2094,7 @@ export class RoomCoolingScene3D {
         return;
       }
 
-      // 3. 🎯 바람 방향 과녁 핸들 드래그 검사 (최우선)
+      // 3. 바람 방향 과녁 핸들 드래그 검사 (최우선)
       if (this.windTargetHandles.length > 0) {
         const aimHits = raycaster.intersectObjects(this.windTargetHandles, true);
         if (aimHits.length > 0) {
@@ -1871,7 +2166,7 @@ export class RoomCoolingScene3D {
         return;
       }
 
-      // B. 🎯 바람 방향 과녁 드래그 중 실시간 풍향 회전·상하 각도 조준
+      // B. 바람 방향 과녁 드래그 중 실시간 풍향 회전·상하 각도 조준
       if (aimingWind) {
         toNDC(ev);
         raycaster.setFromCamera(ndc, this.camera);
@@ -1943,7 +2238,6 @@ export class RoomCoolingScene3D {
           }
         }
 
-        // 마우스 포인터 위치의 실내 생활권(1.0m 높이) 온도 실시간 조회
         if (this.callbacks.onHoverTemp && ev.pointerType !== 'touch') {
           const sampleH = clamp(Number(this.visOptions.sliceYHeight) || 1.05, 0.2, room.height - 0.2);
           hoverPlane.set(new THREE.Vector3(0, 1, 0), -sampleH);
@@ -2111,25 +2405,26 @@ export class RoomCoolingScene3D {
     const h = Math.min(2.0, room.height);
 
     const mesh = new THREE.Mesh(
-      new THREE.BoxGeometry(len, h, 0.09),
+      new THREE.BoxGeometry(len, h, 0.085),
       new THREE.MeshBasicMaterial({
-        color: '#22d3ee',
+        color: '#34d399',
         transparent: true,
-        opacity: 0.45,
+        opacity: 0.36,
       })
     );
     mesh.position.set(cx, h * 0.5, cz);
     mesh.rotation.y = -angle;
 
     const badge = makeTextBadgeSprite(
-      `칸막이 길이 ${len.toFixed(2)}m`,
-      'rgba(6, 40, 58, 0.95)',
-      '#22d3ee',
-      '#cffafe',
-      1.35,
-      0.35
+      `${len.toFixed(2)} m`,
+      'rgba(10, 18, 26, 0.88)',
+      'rgba(52, 211, 153, 0.45)',
+      '#ecfdf5',
+      0.86,
+      0.25,
+      '#34d399'
     );
-    badge.position.set(cx, h + 0.25, cz);
+    badge.position.set(cx, h + 0.22, cz);
 
     this.drawPreviewGroup.add(mesh, badge);
   }
@@ -2180,7 +2475,11 @@ export class RoomCoolingScene3D {
     if (!this.probePos.active || !this.probeGroup.visible) return;
     const s = this.solver.samplePoint(this.probePos.x, this.probePos.y, this.probePos.z);
     this.probeBadge.userData.updateText(
-      `측정핀 ${s.temp.toFixed(1)}°C · ${s.speed.toFixed(2)}m/s`
+      `${s.temp.toFixed(1)}°C · ${s.speed.toFixed(2)}m/s`,
+      'rgba(10, 15, 24, 0.88)',
+      'rgba(255, 255, 255, 0.18)',
+      '#f8fafc',
+      '#38bdf8'
     );
     if (this.callbacks.onProbeSample) {
       this.callbacks.onProbeSample({
@@ -2194,7 +2493,7 @@ export class RoomCoolingScene3D {
     }
   }
 
-  /* ===================== 프레임별 3D 열화상 · 구역 온도 숫자 업데이트 ===================== */
+  /* ===================== 프레임별 3D 열화상 · 미니멀 구역 온도 캡슐 업데이트 ===================== */
 
   updateThermalVisuals(realDt, state, isPlaying) {
     if (!state || !this.solver.temp) return;
@@ -2246,36 +2545,41 @@ export class RoomCoolingScene3D {
       let sprite = this.zoneBadgeMap.get(z.id);
       if (!sprite) {
         sprite = makeTextBadgeSprite(
-          `${z.temp.toFixed(1)}°C`,
-          'rgba(10, 24, 38, 0.88)',
-          'rgba(56, 189, 248, 0.65)',
-          '#f0f9ff',
-          1.16,
-          0.37
+          `${z.temp.toFixed(1)}°`,
+          'rgba(10, 15, 23, 0.8)',
+          'rgba(255, 255, 255, 0.14)',
+          '#f1f5f9',
+          0.86,
+          0.25,
+          '#38bdf8'
         );
         this.zoneLabelsGroup.add(sprite);
         this.zoneBadgeMap.set(z.id, sprite);
       }
-      sprite.position.set(z.x, 0.24, z.z);
+      sprite.position.set(z.x, 0.2, z.z);
 
-      let bg = 'rgba(15, 25, 38, 0.86)';
-      let border = 'rgba(148, 163, 184, 0.55)';
-      let txt = '#f8fafc';
-      let tag = `${z.temp.toFixed(1)}°C`;
-
-      if (z.temp <= 24.8) {
-        bg = 'rgba(8, 42, 52, 0.9)';
-        border = '#2dd4bf';
-        txt = '#ccfbf1';
-        tag = `${z.temp.toFixed(1)}°C 시원`;
+      let dot = '#94a3b8';
+      let txt = '#e2e8f0';
+      if (z.temp <= 22.0) {
+        dot = '#38bdf8';
+        txt = '#e0f2fe';
+      } else if (z.temp <= 25.2) {
+        dot = '#34d399';
+        txt = '#ecfdf5';
       } else if (z.temp >= 28.0) {
-        bg = 'rgba(58, 22, 14, 0.9)';
-        border = '#fb923c';
+        dot = '#fb923c';
         txt = '#ffedd5';
-        tag = `${z.temp.toFixed(1)}°C 더움`;
+      } else {
+        dot = '#facc15';
       }
 
-      sprite.userData.updateText(tag, bg, border, txt);
+      sprite.userData.updateText(
+        `${z.temp.toFixed(1)}°C`,
+        'rgba(10, 15, 23, 0.8)',
+        'rgba(255, 255, 255, 0.14)',
+        txt,
+        dot
+      );
     }
 
     for (const [key, sp] of this.zoneBadgeMap.entries()) {
@@ -2313,19 +2617,21 @@ export class RoomCoolingScene3D {
         pz <= 0.05 ||
         pz >= room.depth - 0.05;
 
+      let spd = 0.25;
+
       if (
         this.particleAge[i] >= this.particleMaxAge[i] ||
         outOfBounds ||
         (px === 0 && py === 0 && pz === 0)
       ) {
         this.particleAge[i] = 0;
-        this.particleMaxAge[i] = 2.2 + Math.random() * 3.4;
+        this.particleMaxAge[i] = 2.4 + Math.random() * 3.2;
 
-        if (activeNozzles.length > 0 && Math.random() < 0.72) {
+        if (activeNozzles.length > 0 && Math.random() < 0.76) {
           const nzPt = activeNozzles[i % activeNozzles.length];
-          px = clamp(nzPt.x + (Math.random() - 0.5) * 0.22, 0.08, room.width - 0.08);
-          py = clamp(nzPt.y + (Math.random() - 0.5) * 0.14, 0.08, room.height - 0.08);
-          pz = clamp(nzPt.z + (Math.random() - 0.5) * 0.22, 0.08, room.depth - 0.08);
+          px = clamp(nzPt.x + (Math.random() - 0.5) * 0.2, 0.08, room.width - 0.08);
+          py = clamp(nzPt.y + (Math.random() - 0.5) * 0.12, 0.08, room.height - 0.08);
+          pz = clamp(nzPt.z + (Math.random() - 0.5) * 0.2, 0.08, room.depth - 0.08);
         } else {
           px = 0.15 + Math.random() * (room.width - 0.3);
           py = 0.15 + Math.random() * (room.height - 0.3);
@@ -2338,10 +2644,11 @@ export class RoomCoolingScene3D {
         const vx = this.solver.sampleFieldTrilinear(this.solver.u, px, py, pz);
         const vy = this.solver.sampleFieldTrilinear(this.solver.v, px, py, pz);
         const vz = this.solver.sampleFieldTrilinear(this.solver.w, px, py, pz);
+        spd = Math.hypot(vx, vy, vz);
 
-        const nextX = px + vx * dt * 0.92 + (Math.random() - 0.5) * 0.012;
-        const nextY = py + vy * dt * 0.92 + (Math.random() - 0.5) * 0.008;
-        const nextZ = pz + vz * dt * 0.92 + (Math.random() - 0.5) * 0.012;
+        const nextX = px + vx * dt * 0.92 + (Math.random() - 0.5) * 0.009;
+        const nextY = py + vy * dt * 0.92 + (Math.random() - 0.5) * 0.006;
+        const nextZ = pz + vz * dt * 0.92 + (Math.random() - 0.5) * 0.009;
 
         const cix = clamp(Math.floor(nextX / dx), 0, nx - 1);
         const ciy = clamp(Math.floor(nextY / dy), 0, ny - 1);
@@ -2367,7 +2674,7 @@ export class RoomCoolingScene3D {
             ];
           if (tryX < 0.95) px = nextX;
           if (tryZ < 0.95) pz = nextZ;
-          py = clamp(py + 0.02, 0.08, room.height - 0.08);
+          py = clamp(py + 0.018, 0.08, room.height - 0.08);
         } else {
           px = nextX;
           py = nextY;
@@ -2379,11 +2686,15 @@ export class RoomCoolingScene3D {
       this.particlePos[i3 + 1] = py;
       this.particlePos[i3 + 2] = pz;
 
+      // 생성·소멸 시 튀지 않도록 사인 곡선 페이드 인/아웃 및 풍속 가중 휘도 적용
+      const lifeRatio = clamp(this.particleAge[i] / this.particleMaxAge[i], 0, 1);
+      const fade = Math.sin(lifeRatio * Math.PI) * clamp(0.32 + spd * 0.65, 0.32, 1.0);
+
       const t = this.solver.sampleFieldTrilinear(this.solver.temp, px, py, pz);
       const [r, g, b] = temperatureToRGB(t);
-      this.particleCol[i3] = r / 255;
-      this.particleCol[i3 + 1] = g / 255;
-      this.particleCol[i3 + 2] = b / 255;
+      this.particleCol[i3] = (r / 255) * fade;
+      this.particleCol[i3 + 1] = (g / 255) * fade;
+      this.particleCol[i3 + 2] = (b / 255) * fade;
     }
 
     this.particleSystem.geometry.attributes.position.needsUpdate = true;
@@ -2415,13 +2726,18 @@ export class RoomCoolingScene3D {
 
           const t = this.solver.sampleFieldTrilinear(this.solver.temp, x, y, z);
           const [r, g, b] = temperatureToRGB(t);
+          // 섬세하고 얇은 등온선 (1.5°C 간격)
           const isoDist = Math.abs(((t * 10) % 15) - 7.5);
-          const isContour = isoDist < 0.55;
+          const isContour = isoDist < 0.34;
 
-          data[idx4] = isContour ? Math.min(255, r + 48) : r;
-          data[idx4 + 1] = isContour ? Math.min(255, g + 48) : g;
-          data[idx4 + 2] = isContour ? Math.min(255, b + 48) : b;
-          data[idx4 + 3] = isContour ? 238 : 205;
+          // 외벽 가장자리 부드러운 페더링
+          const edgeDist = Math.min(x, room.width - x, z, room.depth - z);
+          const edgeAlpha = clamp(edgeDist / 0.14, 0.25, 1.0);
+
+          data[idx4] = isContour ? Math.min(255, r + 32) : r;
+          data[idx4 + 1] = isContour ? Math.min(255, g + 32) : g;
+          data[idx4 + 2] = isContour ? Math.min(255, b + 32) : b;
+          data[idx4 + 3] = Math.round((isContour ? 225 : 192) * edgeAlpha);
         }
       }
       ctx.putImageData(img, 0, 0);
@@ -2453,12 +2769,12 @@ export class RoomCoolingScene3D {
           const t = this.solver.sampleFieldTrilinear(this.solver.temp, x, y, z);
           const [r, g, b] = temperatureToRGB(t);
           const isoDist = Math.abs(((t * 10) % 15) - 7.5);
-          const isContour = isoDist < 0.55;
+          const isContour = isoDist < 0.34;
 
-          data[idx4] = isContour ? Math.min(255, r + 48) : r;
-          data[idx4 + 1] = isContour ? Math.min(255, g + 48) : g;
-          data[idx4 + 2] = isContour ? Math.min(255, b + 48) : b;
-          data[idx4 + 3] = 210;
+          data[idx4] = isContour ? Math.min(255, r + 32) : r;
+          data[idx4 + 1] = isContour ? Math.min(255, g + 32) : g;
+          data[idx4 + 2] = isContour ? Math.min(255, b + 32) : b;
+          data[idx4 + 3] = 200;
         }
       }
       ctx.putImageData(img, 0, 0);
@@ -2533,7 +2849,7 @@ export class RoomCoolingScene3D {
             dummy.position.set(x, y, z);
             dir.set(vx, vy, vz).normalize();
             dummy.lookAt(x + dir.x, y + dir.y, z + dir.z);
-            const s = clamp(0.65 + speed * 0.35, 0.65, 2.1);
+            const s = clamp(0.65 + speed * 0.35, 0.65, 2.0);
             dummy.scale.set(1, 1, s);
             dummy.updateMatrix();
             this.vectorInstanced.setMatrixAt(vCount, dummy.matrix);
@@ -2557,7 +2873,7 @@ export class RoomCoolingScene3D {
     if (!this.currentState) return;
     const humidityPenalty = (this.solver.currentHumidity - 50) * 0.035;
     for (const [, entry] of this.occupantBadges) {
-      const { badge, obs } = entry;
+      const { badge, footRing, obs } = entry;
       const sampleY = clamp(
         (Number(obs.y) || 0) + 1.15,
         0.3,
@@ -2566,24 +2882,26 @@ export class RoomCoolingScene3D {
       const pt = this.solver.samplePoint(obs.x, sampleY, obs.z);
       const felt = pt.temp + humidityPenalty - Math.min(2.2, Math.sqrt(pt.speed) * 0.9);
 
-      let bg = 'rgba(12, 34, 46, 0.92)';
-      let border = '#38bdf8';
-      let txt = '#e0f2fe';
+      let dot = '#38bdf8';
+      let txt = '#f1f5f9';
       if (felt >= 27.5) {
-        bg = 'rgba(54, 20, 18, 0.92)';
-        border = '#f97316';
+        dot = '#fb923c';
         txt = '#ffedd5';
       } else if (felt <= 25.2) {
-        bg = 'rgba(10, 38, 34, 0.92)';
-        border = '#2dd4bf';
-        txt = '#ccfbf1';
+        dot = '#34d399';
+        txt = '#ecfdf5';
+      }
+
+      if (footRing) {
+        footRing.material.color.set(dot);
       }
 
       badge.userData.updateText(
-        `체감 ${felt.toFixed(1)}°C · ${pt.speed.toFixed(1)}m/s`,
-        bg,
-        border,
-        txt
+        `${felt.toFixed(1)}°C · ${pt.speed.toFixed(1)}m/s`,
+        'rgba(10, 15, 24, 0.84)',
+        'rgba(255, 255, 255, 0.16)',
+        txt,
+        dot
       );
     }
   }
@@ -2597,17 +2915,29 @@ export class RoomCoolingScene3D {
 
     for (const w of this.cutawayWalls) {
       const dot = camDir.dot(w.normal);
-      const targetOpacity = dot > 0.12 ? 0.08 : 0.86;
+      const targetOpacity = dot > 0.12 ? 0.02 : 0.9;
       w.mesh.material.opacity += (targetOpacity - w.mesh.material.opacity) * 0.18;
-      w.mesh.material.depthWrite = w.mesh.material.opacity > 0.45;
+      const isOpaque = w.mesh.material.opacity > 0.35;
+      w.mesh.material.depthWrite = isOpaque;
+      if (w.copingMesh) {
+        w.copingMesh.visible = isOpaque;
+        w.copingMesh.material.depthWrite = isOpaque;
+        w.copingMesh.material.opacity = w.mesh.material.opacity;
+      }
+      if (w.baseboard) {
+        w.baseboard.visible = isOpaque;
+        w.baseboard.material.depthWrite = isOpaque;
+        w.baseboard.material.opacity = w.mesh.material.opacity * 0.95;
+      }
       if (w.windowMesh) {
-        w.windowMesh.material.opacity = w.mesh.material.opacity * 0.42;
+        w.windowMesh.material.depthWrite = false;
+        w.windowMesh.material.opacity = w.mesh.material.opacity * 0.34;
       }
     }
 
     if (this.ceilingSlabMesh && this.currentState) {
       const lookingUp = this.camera.position.y < this.currentState.room.height * 0.88;
-      const targetCeilOp = lookingUp ? 0.48 : 0.09;
+      const targetCeilOp = lookingUp ? 0.42 : 0.06;
       this.ceilingSlabMesh.material.opacity +=
         (targetCeilOp - this.ceilingSlabMesh.material.opacity) * 0.15;
     }
